@@ -1,0 +1,745 @@
+--- index.html (온라인판 v9)
++++ index.html (점검본)
+@@ -1087,4 +1087,5 @@
+ async function readFile(file,base){
+   if(/\.(png|jpe?g|bmp|gif|webp|tiff?|pdf)$/i.test(file.name)||/^image\//.test(file.type)) return openScan(file);
++  const prevName=baseName, prevDoc=doc;
+   try{
+     baseName=base||file.name.replace(/\.(mxl|musicxml|xml)$/i,'');
+@@ -1110,4 +1111,5 @@
+     toast(`'${file.name}'을 열었습니다.`);
+   }catch(e){
++    if(doc===prevDoc) baseName=prevName;
+     console.error(e); toast('파일을 열지 못했습니다: '+e.message,5000);
+   }
+@@ -1490,5 +1492,8 @@
+ async function restoreHist(k){
+   stopPlay();
++  const ids=()=>getParts().map(p=>p.getAttribute('id')), was={}; ids().forEach((id,i)=>{ was[id]=[partVis[i],partHear[i]]; });
+   hi=k; doc=parseXml(hist[hi]); updateHistBtns();
++  partVis=ids().map(id=>!was[id]||was[id][0]!==false); partHear=ids().map(id=>!was[id]||was[id][1]!==false);
++  if(!partVis.some(v=>v)) partVis=partVis.map(()=>true);
+   await renderScore(); refreshUI();
+ }
+@@ -2189,9 +2194,9 @@
+ }
+ function intervalFor(k,dirMode){
+-  const d0=mod(4*k,7), s0=mod(7*k,12);
+-  let o=0;
+-  if(dirMode==='down') o=(s0===0&&d0===0)?0:-1;
+-  else if(dirMode==='near') o=s0>6?-1:0;
+-  return {steps:d0+7*o,semis:s0+12*o};
++  // 음이름(steps)과 반음(semis)은 반드시 같은 옥타브 수만큼 함께 내려야 한다 (따로 나머지를 구하면 k=-7·12에서 한 옥타브 어긋남)
++  let o=-Math.floor(7*k/12);
++  const s0=7*k+12*o;
++  if((dirMode==='down'&&s0>0)||(dirMode==='near'&&s0>6)) o--;
++  return {steps:4*k+7*o,semis:7*k+12*o};
+ }
+ function shiftPitch(idx,alter,oct,iv){
+@@ -2467,5 +2472,5 @@
+     let fwd=false,bwd=false,ending=null;
+     for(const b of chs(m,'barline')){
+-      const r=ch(b,'repeat'); if(r){ if(r.getAttribute('direction')==='forward') fwd=true; else bwd=true; }
++      const r=ch(b,'repeat'); if(r){ if(r.getAttribute('direction')==='forward') fwd=true; else bwd=Math.max(1,(parseInt(r.getAttribute('times'),10)||2)-1); }
+       const e=ch(b,'ending'); if(e&&e.getAttribute('type')==='start') ending=e.getAttribute('number');
+     }
+@@ -2480,4 +2485,7 @@
+     for(const b of chs(m,'barline')){const e=ch(b,'ending'); if(e&&(e.getAttribute('type')==='stop'||e.getAttribute('type')==='discontinue')) cur=null;}
+   });
++  // 되돌아가는 횟수: 괄호가 '1·2'처럼 여러 번이면 그만큼 돌고, 뒤에 다음 번호 괄호가 없으면 마지막 한 번은 그대로 지나간다
++  const backs=i=>{ const e=endings[i]; if(!e) return info[i].bwd; if(e.length<2) return 1; const mx=Math.max(...e);
++    for(let k=i+1;k<n&&endings[k];k++) if(endings[k].includes(mx+1)) return e.length; return e.length-1; };
+   const order=[]; let i=0,fwd=0,guard=0; const passes={},done={};
+   while(i<n&&guard++<5000){
+@@ -2487,5 +2495,5 @@
+     order.push(i);
+     if(info[i].bwd){
+-      if(!done[i]){done[i]=true; passes[fwd]=(passes[fwd]||0)+1; i=fwd; continue;}
++      if((done[i]||0)<backs(i)){done[i]=(done[i]||0)+1; passes[fwd]=(passes[fwd]||0)+1; i=fwd; continue;}
+       else{ fwd=i+1; passes[fwd]=0; }
+     }
+@@ -2763,5 +2771,5 @@
+   const kf=p0?keyFifths(p0):0;
+   meta.push({tick:0,order:0,bytes:[0xff,0x59,2,kf&255,p0&&keyMode(p0)?1:0]});
+-  meta.push({tick:0,order:0,bytes:[0xff,0x03,...[...str(baseName)].length?[str(baseName).length,...str(baseName)]:[0]]});
++  meta.push({tick:0,order:0,bytes:[0xff,0x03,...vlq(str(baseName).length),...str(baseName)]});
+   tracks.push(trk(meta));
+   let ch_=0;
+@@ -2769,5 +2777,5 @@
+     if(ch_===9) ch_++; const c=Math.min(15,ch_++);
+     const ev=[]; const nm=str(p.name);
+-    ev.push({tick:0,order:0,bytes:[0xff,0x03,nm.length,...nm]});
++    ev.push({tick:0,order:0,bytes:[0xff,0x03,...vlq(nm.length),...nm]});
+     ev.push({tick:0,order:1,bytes:[0xc0|c,p.prog]});
+     data.events.filter(e=>e.part===pi).forEach(e=>{
+@@ -4984,4 +4992,17 @@
+   return action();
+ }
++// 창을 닫거나 새로 고칠 때: 브라우저는 자체 확인창, 설치판은 앱 안에서 묻는다(두 번째 닫기는 항상 허용)
++let closeAsk=0;
++window.addEventListener('beforeunload',e=>{
++  if(!isDirty()) return;
++  if(!/Electron/i.test(navigator.userAgent)){ e.preventDefault(); e.returnValue=''; return; }
++  if(closeAsk) return;
++  closeAsk=1; e.preventDefault(); e.returnValue=false;
++  setTimeout(()=>ask3('저장하지 않은 수정이 있습니다. 저장할까요?','저장하기','저장 안 하고 닫기','취소').then(async r=>{
++    if(r==='no'){ window.close(); return; }
++    closeAsk=0;
++    if(r==='save'){ await saveProject(); toast('저장이 끝나면 창을 다시 닫아 주세요.',6000); }   // 내려받기로 저장되므로 바로 닫으면 파일이 덜 저장될 수 있다
++  }),0);
++});
+ function blankXml(){
+   const dv=4, m=n=>`<measure number="${n}">${n===1?`<attributes><divisions>${dv}</divisions><key><fifths>0</fifths><mode>major</mode></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`:''}<note><rest measure="yes"/><duration>${dv*4}</duration><voice>1</voice><type>whole</type></note></measure>`;
+@@ -7270,4 +7291,28 @@
+   const norm = c => { const o = c.charCodeAt(0); if (o < 0xF000 || o > 0xF0FF) return c; const b = o - 0xF000; return b < 128 ? String.fromCharCode(b) : MAC[b - 128]; };
+   const isMusic = f => /Maestro|Leland|Bravura|Petaluma|F1$/.test(f);
++  /* 글자 번호가 곡마다 다른 악보 글꼴(앙코르 Anastasia, 이름이 바뀐 Maestro)은 글자 윤곽으로 알아본다.
++   * 항목: 글자, 상자(왼 아래 오른 위), 넓이, 무게중심(가로 세로), 윤곽 수 — 글꼴 크기 1000 기준
++   * 앙코르 전용: = 오선 다섯 줄, ' 와 , 기둥 조각(위·아래), I [ ] 마디선, : 도돌이점, _ 덧줄, t 셋잇단 3, - 무시 */
++  const SHAPES = [['A', `œ 0 -128 300 128 59 150 0 1|˙ 0 -134 300 134 39 150 0 2|w 0 -126 412 126 55 206 0 2|& 0 -401 611 1404 303 306 447 4|? 0 192 688 991 138 356 682 3|. 0 -46 94 48 7 47 1 1|b 0 -178 198 461 38 69 86 2|# 0 -349 224 345 74 112 -1 2|n 0 -320 176 320 52 88 0 2|º 0 -178 397 461 75 168 87 4|Œ 0 -355 252 400 69 115 11 1|‰ 0 -384 262 78 35 126 -77 1|≈ 0 -384 331 322 63 155 54 1|Ó 0 0 313 125 39 157 63 1|∑ 0 125 313 250 39 157 188 1|j 282 124 546 874 37 407 557 1|J 0 -874 264 -124 37 125 -558 1|k 282 58 558 874 57 406 529 2|K 0 -874 276 -92 56 124 -553 2|1 34 -241 288 241 71 161 -5 1|2 0 -241 372 242 94 191 -13 1|4 0 -241 378 241 86 213 -16 1|5 0 -241 345 247 90 172 4 1|3 0 -240 361 242 96 191 -3 1|6 0 -241 371 242 100 181 -2 2|8 0 -241 364 242 94 183 1 3|9 0 -241 371 242 99 190 4 2|c 0 -241 398 242 80 179 18 1|t 0 -15 244 297 28 138 135 1|◊ 0 -1 572 360 44 230 185 6|= 0 -9 1011 1009 91 506 500 5|' 282 0 300 259 5 291 130 1|, 0 -259 18 0 5 9 -129 1|I 0 -9 25 1009 25 13 500 1|[ 0 -9 258 1009 190 108 500 2|] 197 -9 455 1009 190 347 500 2|: 0 307 126 696 25 63 501 2|_ 0 -9 500 9 9 250 0 1|- -22 -1000 300 1010 219 138 4 1|- -22 -1000 300 1010 219 138 1 1|- 0 0 658 352 74 334 205 2|- 0 -352 658 0 74 324 -205 2|- 0 0 138 534 29 69 267 1|- 0 -213 448 214 60 224 0 5|- 0 -343 512 339 132 255 -2 3|- 0 -19 300 19 11 150 0 1|- 0 0 413 164 30 208 82 1|œ -4 -134 327 138 69 161 2 1|œ -9 -134 317 138 68 154 2 1|˙ -5 -140 321 140 44 158 0 2|_ 0 -26 500 26 26 250 0 1|, -5 -259 33 0 10 14 -129 1|' 282 0 320 259 10 301 130 1|J -2 -882 303 -69 46 152 -564 1|I -7 -9 43 1009 51 18 500 1|= -11 -14 1011 1014 143 500 500 5|- -24 -359 562 309 77 265 -27 9`], ['M', `œ 0 -132 320 126 61 160 -3 1|˙ 1 -134 328 131 40 166 -1 2|w 0 -132 420 134 59 210 2 2|¿ 0 -155 269 155 21 134 0 1|& 0 -690 681 1170 347 350 232 4|? 5 -586 714 250 166 370 -89 3|V 0 -979 681 1169 375 348 152 6|. 31 -31 135 70 8 83 20 1|b 0 -158 210 433 38 83 82 2|# 0 -338 238 344 75 120 3 2|n -1 -375 164 381 51 82 0 2|Œ 9 -359 259 387 69 121 -12 1|‰ 1 -248 265 214 37 126 63 1|≈ -2 -510 329 212 68 152 -57 1|Ó 0 0 318 128 41 159 64 1|∑ 1 107 319 251 46 160 179 1|j 1 -499 259 287 33 114 -6 1|J 0 -290 284 534 35 120 14 1|r 0 -596 295 297 62 131 -45 2|R 0 -308 321 626 60 146 36 2|2 -1 -247 389 249 103 198 -4 1|4 8 -241 405 250 85 231 -3 1|6 -2 -255 375 237 101 184 -12 2|8 1 -250 376 245 92 191 -2 3|c 4 -249 418 247 81 186 21 1|- 13 0 532 694 149 272 346 3|- 9 -24 140 592 41 74 284 1|- -30 -80 513 560 97 241 239 5|- 2 -22 664 377 88 334 206 2|- 1 -377 663 23 88 331 -205 2|- 0 -131 94 294 10 34 79 1|- 35 -131 130 294 11 96 79 1|3 0 -246 374 246 102 192 0 1|◊ 0 -153 716 389 98 306 115 6|º 1 -158 437 433 76 197 83 4`]]
++    .concat([['T', '3 12 -14 470 676 103 295 328 1|3 33 -12 454 676 76 300 328 1|6 60 -14 512 681 134 265 294 2|6 63 -12 525 676 96 271 310 2|5 36 -12 479 662 75 288 353 1|7 113 -12 523 662 58 313 453 1']]).flatMap(([f, t]) => t.split('|').map(l => { const a = l.split(' '); return { f, c: a[0], s: a.slice(1).map(Number) }; }));
++  function outline(cmds) {
++    let m = [1000, 0, 0, 1000, 0, 0], px = 0, py = 0, sx = 0, sy = 0, n = 0, a = 0, cx = 0, cy = 0; const b = [1e9, 1e9, -1e9, -1e9], st = [];
++    const hit = (x, y) => { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); px = x; py = y; };
++    const to = (x, y) => { const k = px * y - x * py; a += k; cx += (px + x) * k; cy += (py + y) * k; hit(x, y); };
++    const curve = (...q) => { const p = [{ x: px, y: py }].concat(q); for (let i = 1; i < 7; i++) { let r = p; const t = i / 6; while (r.length > 1) r = r.slice(1).map((e, j) => ({ x: r[j].x + (e.x - r[j].x) * t, y: r[j].y + (e.y - r[j].y) * t })); to(r[0].x, r[0].y); } };
++    for (const { cmd, args: g } of cmds) {
++      if (cmd === 'save') st.push(m); else if (cmd === 'restore') { if (st.length) m = st.pop(); } else if (cmd === 'transform') m = mul(g, m);
++      else if (cmd === 'moveTo') { if (n) to(sx, sy); const p = app(m, g[0], g[1]); sx = p.x; sy = p.y; hit(sx, sy); n++; }
++      else if (cmd === 'lineTo') { const p = app(m, g[0], g[1]); to(p.x, p.y); }
++      else if (cmd === 'quadraticCurveTo') curve(app(m, g[0], g[1]), app(m, g[2], g[3]));
++      else if (cmd === 'bezierCurveTo') curve(app(m, g[0], g[1]), app(m, g[2], g[3]), app(m, g[4], g[5]));
++    }
++    if (n) to(sx, sy); return a ? [...b, Math.abs(a) / 2000, cx / 3 / a, cy / 3 / a, n] : null;
++  }
++  function shapeOf(cmds) {
++    const s = outline(cmds); if (!s) return null; let best = null, bd = 20;
++    for (const r of SHAPES) { const q = r.s, d = Math.max(...[0, 1, 2, 3, 5, 6].map(i => Math.abs(s[i] - q[i]))) + 2 * Math.abs(s[4] - q[4]) + (s[7] !== q[7] ? 25 : 0); if (d < bd) { bd = d; best = r; } }
++    return best;
++  }
+   const mul = (a, b) => [a[0] * b[0] + a[1] * b[2], a[0] * b[1] + a[1] * b[3], a[2] * b[0] + a[3] * b[2], a[2] * b[1] + a[3] * b[3], a[4] * b[0] + a[5] * b[2] + b[4], a[4] * b[1] + a[5] * b[3] + b[5]];
+   const app = (m, x, y) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] });
+@@ -7276,8 +7321,9 @@
+   /* PDF 그리기 명령을 훑어 글자·선·도형을 모은다 */
+   async function readPage(lib, page) {
+-    const vp = page.getViewport({ scale: 1 }), list = await page.getOperatorList(), O = lib.OPS, G = [], T = [], H = [], V = [], B = [], A = [];
++    const vp = page.getViewport({ scale: 1 }), list = await page.getOperatorList(), O = lib.OPS, G = [], T = [], H = [], V = [], B = [], A = [], X = [], K = [], M = [], L = [];
+     let st = { m: vp.transform.slice(), lw: 1, font: null, size: 0, cs: 0, ws: 0, hs: 1, lead: 0, rise: 0 }, tm = [1, 0, 0, 1, 0, 0], lm = tm; const stack = [], fonts = {};
+     let path = [], kinds = new Set(), cur = null, start = null;
+     const font = async id => { if (!(id in fonts)) fonts[id] = await new Promise(ok => { try { page.commonObjs.get(id, ok); } catch (e) { ok(null); } }); return fonts[id]; };
++    const shapes = {}, shape = (f, q) => { const id = f.loadedName + '_path_' + q.fontChar; if (!(id in shapes)) { shapes[id] = null; try { if (page.commonObjs.has(id)) shapes[id] = shapeOf(page.commonObjs.get(id)); } catch (e) { } } return shapes[id]; };
+     const nl = (x, y) => { lm = mul([1, 0, 0, 1, x, y], lm); tm = lm; };
+     const show = g => {
+@@ -7288,5 +7334,6 @@
+         const tr = mul([st.size * st.hs, 0, 0, st.size, 0, st.rise], mul(tm, st.m)), p = app(tr, 0, 0), wd = q.width * fw, sx = Math.hypot(tr[0], tr[1]);
+         const c = norm((q.unicode || q.fontChar || ' ')[0] || ' ');
+-        if (c !== ' ') { const o = { c, x: p.x + wd * sx / 2, xl: p.x, xr: p.x + wd * sx, y: p.y, size: Math.round(Math.abs(tr[3]) * 100) / 100, font: nm }; (isMusic(nm) ? G : T).push(o); }
++        const mus = isMusic(nm), k = mus ? null : shape(f, q);
++        if (c !== ' ' || k) { const o = { c, x: p.x + wd * sx / 2, xl: p.x, xr: p.x + wd * sx, y: p.y, size: Math.round(Math.abs(tr[3]) * 100) / 100, font: nm }; if (!mus) { o.fid = f.loadedName; o.sx = sx; if (k && k.f === 'T') { if (c < ' ' || /^MSTT/.test(nm)) { o.c = k.c; o.font += ' Italic'; } } else o.k = k; } (mus ? G : T).push(o); }
+         tm = mul([1, 0, 0, 1, (wd * st.size + st.cs + (q.isSpace ? st.ws : 0)) * st.hs, 0], tm);
+       }
+@@ -7295,11 +7342,29 @@
+       const w = st.lw * Math.hypot(st.m[0], st.m[1]), lines = path.filter(s => s.t === 'l');
+       if (kinds.has('c') && fill) { const xs = path.flatMap(s => s.t === 'c' ? [s.a.x, s.b.x, s.c.x, s.d.x] : s.t === 'l' ? [s.a.x, s.b.x] : [s.a.x, s.b.x]), ys = path.flatMap(s => s.t === 'c' ? [s.a.y, s.b.y, s.c.y, s.d.y] : [s.a.y, s.b.y]); A.push({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) }); }
+-      if (stroke) for (const s of lines) { const a = s.a, b = s.b; if (Math.abs(a.y - b.y) < .3 && Math.abs(a.x - b.x) > 2) H.push({ x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y: (a.y + b.y) / 2, w }); else if (Math.abs(a.x - b.x) < .3 && Math.abs(a.y - b.y) > 2) V.push({ x: (a.x + b.x) / 2, y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y), w }); }
++      if (stroke && !fill && kinds.has('c') && !lines.length && path.length < 5) { const q = path.flatMap(s => [s.a, s.b, s.c, s.d]), xs = q.map(e => e.x), ys = q.map(e => e.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); if (x1 - x0 > 4 && x1 - x0 > 1.2 * (y1 - y0)) A.push({ x0, x1, y0, y1, e: [path[0].a, path[path.length - 1].d] }); }
++      if (stroke && !kinds.has('c') && lines.length > 1) {   // 짧은 선분을 이어 그린 이음줄
++        let r = [lines[0]]; const end = () => { const p = r.flatMap(s => [s.a, s.b]), xs = p.map(q => q.x), ys = p.map(q => q.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), dir = Math.sign(r[r.length - 1].b.x - r[0].a.x); if (r.length > 2 && x1 - x0 > 4 && x1 - x0 > 1.5 * (y1 - y0) && y1 - y0 > .4 && r.every(s => (s.b.x - s.a.x) * dir >= -.01) && Math.abs(r[0].a.y - r[r.length - 1].b.y) < .5 * (x1 - x0)) A.push({ x0, x1, y0, y1, e: [r[0].a, r[r.length - 1].b] }); };
++        for (const s of lines.slice(1)) { const e = r[r.length - 1].b; if (Math.abs(e.x - s.a.x) < .02 && Math.abs(e.y - s.a.y) < .02) r.push(s); else { end(); r = [s]; } } end();
++      }
++      if (stroke) for (const s of lines) { const a = s.a, b = s.b; if (w > .8 && Math.abs(a.x - b.x) > 2) K.push({ a, b, w }); else if (w < .6 && Math.abs(a.x - b.x) > .5 && Math.abs(a.x - b.x) > Math.abs(a.y - b.y)) K.push({ a, b, w, thin: 1 }); if (Math.abs(a.y - b.y) < .3 && Math.abs(a.x - b.x) > 2) H.push({ x0: Math.min(a.x, b.x), x1: Math.max(a.x, b.x), y: (a.y + b.y) / 2, w }); else if (Math.abs(a.x - b.x) < .3 && Math.abs(a.y - b.y) > 2) V.push({ x: (a.x + b.x) / 2, y0: Math.min(a.y, b.y), y1: Math.max(a.y, b.y), w }); }
+       if (fill && !kinds.has('c') && path.length) {
+         const pts = []; for (const s of path) { if (!pts.length || pts[pts.length - 1].x !== s.a.x || pts[pts.length - 1].y !== s.a.y) pts.push(s.a); pts.push(s.b); }
+         const xs = pts.map(q => q.x), ys = pts.map(q => q.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), bw = x1 - x0, bh = y1 - y0;
+-        if (bw < 1.3 && bh > 3) V.push({ x: (x0 + x1) / 2, y0, y1, w: bw }); else if (bh < 1.3 && bw > 8 && vp.width * .15 < bw) H.push({ x0, x1, y: (y0 + y1) / 2, w: bh }); else if (bw > 1.5) B.push(pts);
++        if (bh < .35 && bw > .05) X.push({ x0, x1, y0, y1 });
++        if (bw < 1.3 && bh > 3) V.push({ x: (x0 + x1) / 2, y0, y1, w: bw }); else if (bh < 1.3 && bw > 8 && vp.width * .15 < bw) H.push({ x0, x1, y: (y0 + y1) / 2, w: bh }); else if (bh < 1.3 && bw > 3) { L.push({ x0, x1, y: (y0 + y1) / 2 }); B.push(pts); } else if (bw > 1.5) B.push(pts);
+       }
+       path = []; kinds = new Set();
++    };
++    /* 흑백 그림 조각: 칠해진 점만 모아 상자·열별 위아래 끝을 구한다 (0 비트가 칠해진 점) */
++    const bits = {}, mask = async (g, m) => {
++      let o = g; if (typeof g.data === 'string') { if (!(g.data in bits)) bits[g.data] = await new Promise(ok => { try { (g.data.startsWith('g_') ? page.commonObjs : page.objs).get(g.data, ok); } catch (e) { ok(null); } }); o = bits[g.data]; }
++      if (!o || !o.data || !o.width || o.width > 900 || o.height > 900 || Math.abs(m[1]) > 1e-3 || Math.abs(m[2]) > 1e-3) return;
++      if (!o.box) {
++        const rb = (o.width + 7) >> 3, top = new Array(o.width).fill(-1), low = top.slice(), rows = []; let n = 0, cx = 0, cy = 0;
++        for (let y = 0; y < o.height; y++) for (let x = 0; x < o.width; x++) if (!(o.data[y * rb + (x >> 3)] >> (7 - (x & 7)) & 1)) { if (top[x] < 0) top[x] = y; low[x] = y + 1; rows[y] = 1; n++; cx += x + .5; cy += y + .5; }
++        const xs = top.map((v, x) => v < 0 ? -1 : x).filter(x => x >= 0), ys = Object.keys(rows).map(Number); o.box = n ? { n, cx: cx / n, cy: cy / n, x0: xs[0], x1: xs[xs.length - 1] + 1, y0: Math.min(...ys), y1: Math.max(...ys) + 1, top, low } : {};
++      }
++      const q = o.box; if (!q.n) return; const px = m[0] / o.width, py = -m[3] / o.height, X0 = x => m[4] + x * px, Y0 = y => m[5] + m[3] + y * py;
++      if (px > 0 && py > 0) M.push({ x0: X0(q.x0), x1: X0(q.x1), y0: Y0(q.y0), y1: Y0(q.y1), cx: X0(q.cx), cy: Y0(q.cy), area: q.n * px * py, px, py, col: x => { const c = Math.min(q.x1 - 1, Math.max(q.x0, Math.floor((x - m[4]) / px))); return [Y0(q.top[c]), Y0(q.low[c])]; } });
+     };
+     for (let i = 0; i < list.fnArray.length; i++) {
+@@ -7337,4 +7402,7 @@
+           break;
+         }
++        case O.paintImageMaskXObject: await mask(a[0], st.m); break;
++        case O.paintImageMaskXObjectGroup: for (const q of a[0]) await mask(q, mul(q.transform, st.m)); break;
++        case O.paintImageMaskXObjectRepeat: for (let j = 0; j < a[5].length; j += 2) await mask(a[0], mul([a[1], a[2], a[3], a[4], a[5][j], a[5][j + 1]], st.m)); break;
+         case O.stroke: case O.closeStroke: paint(true, false); break;
+         case O.fill: case O.eoFill: paint(false, true); break;
+@@ -7343,14 +7411,116 @@
+       }
+     }
+-    return { G, T, H, V, B, A, w: vp.width };
+-  }
+-
++    const pg = { G, T, H, V, B, A, L, w: vp.width }; joinStrips(pg, X, K); joinArcs(pg); shapedMusic(pg); maskShapes(pg, M); renamedMusic(pg); return pg;
++  }
++
++  /* 윤곽으로 알아본 글꼴: 글자는 Maestro 글자로, 글자로 그린 오선·기둥·마디선은 이어 붙여 선으로 바꾼다 */
++  function shapedMusic(pg) {
++    const by = new Map(); for (const t of pg.T) { if (!by.has(t.fid)) by.set(t.fid, []); by.get(t.fid).push(t); }
++    const sure = new Set('œ˙w&?#bnŒ‰≈='), done = new Set(), vs = [], hs = [], trip = [...TUP][0], rdot = [...RDOT][0];
++    for (const [id, a] of by) {
++      if (!a.some(t => t.k && sure.has(t.k.c)) || a.filter(t => t.k).length < .85 * a.length) continue;
++      done.add(id);
++      for (const t of a) if (t.k) {
++        const { f, c, s } = t.k, u = t.size / 1000, v = t.sx / 1000, X = q => t.xl + q * v, Y = q => t.y - q * u, bar = (x, w) => vs.push({ x: X(x), y0: Y(1009), y1: Y(-9), w: w * v });
++        const put = o => pg.G.push(Object.assign({ c, x: t.x, xl: t.xl, xr: t.xr, y: t.y, size: t.size, font: 'Maestro' }, o));
++        if (c === '-') continue;
++        if (f === 'M') put({});
++        else if (c === '=') for (let i = 0; i < 5; i++) hs.push({ x0: X(0), x1: X(1000), y: Y(i * 250), w: 18 * u });
++        else if (c === "'") vs.push({ x: X(291), y0: Y(259), y1: Y(0), w: 18 * v });
++        else if (c === ',') vs.push({ x: X(9), y0: Y(0), y1: Y(-259), w: 18 * v });
++        else if (c === 'I') bar(13, 25);
++        else if (c === '[') { bar(85, 170); bar(245, 25); }
++        else if (c === ']') { bar(222, 25); bar(370, 170); }
++        else if (c === ':') { put({ c: rdot, y: Y(375) }); put({ c: rdot, y: Y(625) }); }
++        else if (c === 't') put({ c: trip });
++        else if (c === 'j' || c === 'k') put({ xl: X(s[0]), x: X((s[0] + s[2]) / 2) });   // 위 기둥 꼬리는 머리 위치에서 그려지므로 기둥 위치로
++        else if (c === '_') pg.L.push({ x0: X(s[0]), x1: X(s[2]), y: Y((s[1] + s[3]) / 2) });
++        else put({});
++      }
++    }
++    if (!done.size) return;
++    pg.T = pg.T.filter(t => !done.has(t.fid));
++    const join = (L, p, a, b, out) => {
++      L.sort((m, n) => m[p] - n[p]);
++      for (let i = 0, j; i < L.length; i = j) {
++        for (j = i + 1; j < L.length && L[j][p] - L[j - 1][p] < .12; j++);
++        let c = null; for (const q of L.slice(i, j).sort((m, n) => m[a] - n[a])) if (c && q[a] <= c[b] + .3) { c[b] = Math.max(c[b], q[b]); c.w = Math.max(c.w, q.w); } else out.push(c = Object.assign({}, q));
++      }
++    };
++    join(hs, 'y', 'x0', 'x1', pg.H); join(vs, 'x', 'y0', 'y1', pg.V);
++  }
++  /* 그림 조각으로 찍힌 빔: 열마다 두께가 고르고 곧으면 빔 */
++  function maskShapes(pg, M) {
++    if (!M.length) return; const ST = findStaves(pg.H); if (!ST.length) return; const S = sum(ST.map(s => s.S)) / ST.length;
++    for (const g of M) {
++      const w = g.x1 - g.x0, h = g.y1 - g.y0; if (w < .7 * S || h > .9 * w + S) continue;
++      const at = [.1, .3, .5, .7, .9].map(t => g.col(g.x0 + t * w)), th = at.map(q => q[1] - q[0]), md = at.map(q => (q[0] + q[1]) / 2), k = (md[4] - md[0]) / (.8 * w), t = sum(th) / 5;
++      if (t < .25 * S || t > .8 * S || Math.max(...th) - Math.min(...th) > Math.max(.2 * S, 1.6 * g.py) || md.some((y, i) => Math.abs(y - md[0] - k * .2 * i * w) > Math.max(.12 * S, 1.1 * g.py)) || Math.abs(g.area - w * t) > .15 * w * t) continue;
++      const c = md[2], l = c - k * w / 2, r = c + k * w / 2; pg.B.push([{ x: g.x0, y: l - t / 2 }, { x: g.x1, y: r - t / 2 }, { x: g.x1, y: r + t / 2 }, { x: g.x0, y: l + t / 2 }]);
++    }
++  }
++  /* 글꼴 이름이 MSTT…처럼 바뀐 Maestro: 이름 대신 쓰인 글자로 알아본다 */
++  function renamedMusic(pg) {
++    const by = new Map(); for (const t of pg.T) { if (!by.has(t.font)) by.set(t.font, []); by.get(t.font).push(t); }
++    const known = c => c in HEAD || c in REST || c in CLEF || c in ACC || c in FLAG || c === '.' || c === 'g' || c === '=' || (c >= '0' && c <= '9'), sure = new Set(['œ', '˙', 'Œ', '‰', '≈', '∑']);
++    const mus = new Set(); for (const [f, a] of by) if (a.some(t => sure.has(t.c)) && a.filter(t => known(t.c)).length >= .85 * a.length) mus.add(f);
++    if (!mus.size) return;
++    for (const t of pg.T) if (mus.has(t.font)) pg.G.push(Object.assign(t, { font: 'Maestro' })); pg.T = pg.T.filter(t => t.font !== 'Maestro');
++  }
++  /* 옛 인쇄 드라이버 PDF: 빔·이음줄이 가는 가로 띠 수십 개로 나뉘어 있다. 맞닿은 띠를 다시 한 덩어리로 묶는다. */
++  function joinStrips(pg, X, K) {
++    const X2 = X.slice().sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0), par = X2.map((_, i) => i);
++    const find = i => { while (par[i] !== i) i = par[i] = par[par[i]]; return i; };
++    let lo = 0;
++    for (let i = 0; i < X2.length; i++) {
++      const a = X2[i]; while (X2[lo].y0 < a.y0 - .8) lo++;
++      for (let j = lo; j < i; j++) { const b = X2[j]; if (a.y0 - b.y1 < .08 && a.x0 <= b.x1 + .08 && b.x0 <= a.x1 + .08) par[find(j)] = find(i); }
++    }
++    const cs = new Map(); X2.forEach((x, i) => { const r = find(i); if (!cs.has(r)) cs.set(r, []); cs.get(r).push(x); });
++    const drop = [];
++    for (const c of cs.values()) {
++      if (c.length < 4) continue;
++      const x0 = Math.min(...c.map(q => q.x0)), x1 = Math.max(...c.map(q => q.x1)), y0 = c[0].y0, y1 = Math.max(...c.map(q => q.y1)), w = x1 - x0;
++      if (w < 2 || y1 - y0 < 1.1) continue; drop.push(...c);
++      const col = x => { const h = c.filter(q => q.x0 - .02 <= x && x <= q.x1 + .02); return h.length ? [Math.min(...h.map(q => q.y0)), Math.max(...h.map(q => q.y1))] : null; };
++      const a = col(x0 + w * .15), m = col(x0 + w * .5), b = col(x0 + w * .85); if (!a || !m || !b) continue;
++      const ta = a[1] - a[0], tm = m[1] - m[0], tb = b[1] - b[0], bend = Math.abs((a[0] + a[1] + b[0] + b[1]) / 4 - (m[0] + m[1]) / 2);
++      if (bend < .35 && Math.max(ta, tm, tb) - Math.min(ta, tm, tb) < .7 && tm > 1) {   // 곧고 두께가 고르면 빔
++        const k = ((b[0] + b[1]) - (a[0] + a[1])) / 2 / (w * .7), cy = (m[0] + m[1]) / 2, l = cy - k * w / 2, r = cy + k * w / 2, t = tm / 2;
++        pg.B.push([{ x: x0, y: l - t }, { x: x1, y: r - t }, { x: x1, y: r + t }, { x: x0, y: l + t }]);
++      } else pg.A.push({ x0, x1, y0, y1 });                                             // 휘어 있으면 이음줄·붙임줄
++    }
++    if (drop.length) { const key = q => q.x0.toFixed(2) + '/' + q.x1.toFixed(2) + '/' + ((q.y0 + q.y1) / 2).toFixed(2), ks = new Set(drop.map(key)); pg.H = pg.H.filter(h => !ks.has(h.x0.toFixed(2) + '/' + h.x1.toFixed(2) + '/' + h.y.toFixed(2))); const ds = new Set(drop.map(key)); pg.B = pg.B.filter(q => { const xs = q.map(e => e.x), ys = q.map(e => e.y); return !ds.has(key({ x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) })); }); }
++    /* 가는 선을 조금씩 내려가며 겹쳐 그은 빔: 좌우 끝과 기울기가 같은 선들을 한 덩어리로 */
++    const hs = new Map();
++    for (const { a, b, w, thin } of K) if (thin) { const [l, r] = a.x < b.x ? [a, b] : [b, a], k = Math.round(l.x * 4) + '/' + Math.round(r.x * 4) + '/' + Math.round((r.y - l.y) * 4); if (!hs.has(k)) hs.set(k, []); hs.get(k).push({ l, r, w }); }
++    for (const v of hs.values()) {
++      v.sort((p, q) => p.l.y - q.l.y); let run = [v[0]];
++      const flush = () => { const p = run[0], q = run[run.length - 1], t = q.l.y - p.l.y + p.w; if (run.length >= 4 && t > 1.1) pg.B.push([{ x: p.l.x, y: p.l.y - p.w / 2 }, { x: p.r.x, y: p.r.y - p.w / 2 }, { x: q.r.x, y: q.r.y + q.w / 2 }, { x: q.l.x, y: q.l.y + q.w / 2 }]); };
++      for (let i = 1; i < v.length; i++) { if (v[i].l.y - run[run.length - 1].l.y > Math.max(.3, 2.2 * v[i].w)) { flush(); run = []; } run.push(v[i]); }
++      flush();
++    }
++    for (const { a, b, w, thin } of K) if (!thin) { const [l, r] = a.x < b.x ? [a, b] : [b, a], t = w / 2; pg.B.push([{ x: l.x, y: l.y - t }, { x: r.x, y: r.y - t }, { x: r.x, y: r.y + t }, { x: l.x, y: l.y + t }]); }
++    for (const q of pg.B) if (q.length > 20) { const xs = q.map(e => e.x), ys = q.map(e => e.y), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); if (x1 - x0 > y1 - y0) pg.A.push({ x0, x1, y0, y1 }); }
++  }
++  /* 반씩 나눠 그린 이음줄: 끝점이 만나고 좌우로 이어지면 하나로 */
++  function joinArcs(pg) {
++    const L = pg.A.filter(a => a.e), near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < .6; if (L.length < 2) return; pg.A = pg.A.filter(a => !a.e);
++    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
++      const a = L[i], b = L[j], ov = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0); if (ov > .2 * Math.min(a.x1 - a.x0, b.x1 - b.x0)) continue;
++      const hit = [0, 1].flatMap(p => [0, 1].map(q => [p, q])).find(([p, q]) => near(a.e[p], b.e[q])); if (!hit) continue;
++      L[i] = { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y0: Math.min(a.y0, b.y0), y1: Math.max(a.y1, b.y1), e: [a.e[1 - hit[0]], b.e[1 - hit[1]]] }; L.splice(j, 1); j = i;
++    }
++    pg.A.push(...L);
++  }
+   function findStaves(H) {
+-    const long = H.filter(h => h.x1 - h.x0 > 60).sort((a, b) => a.y - b.y), rows = [];
+-    for (const h of long) { const r = rows[rows.length - 1]; if (r && Math.abs(r.y - h.y) < .6) { r.x0 = Math.min(r.x0, h.x0); r.x1 = Math.max(r.x1, h.x1); } else rows.push(Object.assign({}, h)); }
+-    const out = []; let i = 0;
+-    while (i + 4 < rows.length) {
+-      const g = rows.slice(i, i + 5), d = [0, 1, 2, 3].map(j => g[j + 1].y - g[j].y), m = sum(d) / 4;
+-      if (m > 3 && m < 14 && Math.max(...d) - Math.min(...d) < .8) { out.push({ ys: g.map(q => q.y), S: m, x0: Math.min(...g.map(q => q.x0)), x1: Math.max(...g.map(q => q.x1)) }); i += 5; } else i++;
++    const len = h => h.x1 - h.x0, mx = Math.max(0, ...H.map(len)), long = H.filter(h => len(h) > Math.max(60, .18 * mx)).sort((a, b) => a.y - b.y), rows = [];
++    for (const h of long) { const r = rows[rows.length - 1]; if (r && Math.abs(r.y - h.y) < .6) { if (len(h) > r.l + 1) { r.y = h.y; r.l = len(h); } r.x0 = Math.min(r.x0, h.x0); r.x1 = Math.max(r.x1, h.x1); } else rows.push(Object.assign({ l: len(h) }, h)); }
++    const out = [];
++    for (let i = 0; i < rows.length; i++) for (let j = i + 1; j < rows.length && rows[j].y - rows[i].y < 14; j++) {
++      const m = rows[j].y - rows[i].y, g = [rows[i], rows[j]]; if (m <= 3) continue; let at = j;
++      for (let k = 2; k < 5; k++) { const y = rows[i].y + k * m; let b = -1; for (let q = at + 1; q < rows.length && rows[q].y < y + .8; q++) if (Math.abs(rows[q].y - y) < .8 && (b < 0 || Math.abs(rows[q].y - y) < Math.abs(rows[b].y - y))) b = q; if (b < 0) break; g.push(rows[b]); at = b; }
++      if (g.length < 5) continue; const d = [0, 1, 2, 3].map(q => g[q + 1].y - g[q].y); if (Math.max(...d) - Math.min(...d) >= .8 || Math.min(...g.map(q => q.x1 - q.x0)) < .5 * Math.max(...g.map(q => q.x1 - q.x0))) continue;
++      out.push({ ys: g.map(q => q.y), S: sum(d) / 4, x0: Math.min(...g.map(q => q.x0)), x1: Math.max(...g.map(q => q.x1)) }); i = at; break;
+     }
+     return out;
+@@ -7363,4 +7533,37 @@
+   const stepOf = (s, y, clef) => { const k = Math.round((s.ys[4] - y) / (s.S / 2)), [st, oc] = REFB[clef], n = st + oc * 7 + k; return [((n % 7) + 7) % 7, Math.floor(n / 7)]; };
+ 
++  /* 기둥 하나가 가는 세로선 여러 개로 겹쳐 그려진 경우 하나로 합친다 (음표마다 다른 선을 잡아 화음이 쪼개지는 것 방지) */
++  function mergeStems(stems, S) {
++    stems.sort((a, b) => a.x - b.x || a.y0 - b.y0);
++    const out = [];
++    for (const v of stems) { const q = out.find(o => Math.abs(v.x - o.xe) < .16 * S && Math.min(v.y1, o.y1) - Math.max(v.y0, o.y0) > .6 * Math.min(v.y1 - v.y0, o.y1 - o.y0)); if (q) { q.xe = v.x; q.y0 = Math.min(q.y0, v.y0); q.y1 = Math.max(q.y1, v.y1); q.x = (q.xs + v.x) / 2; } else out.push({ x: v.x, xs: v.x, xe: v.x, y0: v.y0, y1: v.y1, w: v.w }); }
++    stems.length = 0; stems.push(...out);
++  }
++  const TUPN = { 3: 2, 5: 4, 6: 4, 7: 4 };
++  function tuplets(ST, T) {
++    const D = [];
++    for (const s of ST) for (const g of s.g) if (TUP.has(g.c)) D.push({ g, n: 3, sure: 1 });
++    for (const g of T) if (TUPN[g.c] && /Italic/.test(g.font) && !T.some(u => u !== g && Math.abs(u.y - g.y) < 1 && Math.abs(u.x - g.x) < .7 * g.size)) D.push({ g, n: +g.c });
++    const find = ({ g, n, sure }) => {
++      let best = null;
++      for (const s of ST) {
++        const S = s.S; if (g.y < s.ys[0] - 7 * S || g.y > s.ys[4] + 7 * S || g.x < s.x0 + 6 * S) continue;
++        const ev = s.ev.filter(e => Math.abs(e.x - g.x) < 30 * S);
++        for (const L of [ev.filter(e => e.up !== false), ev.filter(e => e.up !== true), ev]) for (let a = 0; a < L.length && L[a].x < g.x + .5 * S; a++) {
++          let sm = 0; for (let b = a; b < Math.min(L.length, a + n + 3); b++) {
++            const e = L[b]; if (e.tm || e.dur === 'R1' || s.bars.some(q => q.x > L[a].x && q.x < e.x)) break;
++            sm += e.dur; if (b === a) continue; const u = sm / n, k = Math.log2(u / .125); if (k < -.01 || Math.abs(k - Math.round(k)) > .01 || e.xr < g.x - .5 * S || (n > 3 && b - a + 1 < n - 2)) continue;
++            const q = L.slice(a, b + 1), yy = q.flatMap(e => e.vy || [e.y || 0]), dy = Math.max(0, Math.min(...yy) - g.y, g.y - Math.max(...yy)) / S, same = q.every(e => e.bm !== undefined && e.bm === q[0].bm);
++            const d = Math.abs((q[0].x + e.x) / 2 - g.x) / S + .1 * Math.abs(b - a + 1 - n) + .3 * Math.max(0, dy - 1) - (same ? .3 : 0); if (!best || d < best.d) best = { d, q, n };
++          }
++        }
++      }
++      return best && best.d < (n > 3 ? 1.5 : 2.5) ? best : null;
++    };
++    while (D.length) {
++      let bi = -1, b = null; D.forEach((d, i) => { const r = find(d); if (r && (!b || r.d < b.d)) { b = r; bi = i; } }); if (!b) break;
++      for (const e of b.q) { e.tm = [b.n, TUPN[b.n]]; e.dur = e.dur * TUPN[b.n] / b.n; e.trip = true; e.tq = b.q; } D.splice(bi, 1);
++    }
++  }
+   function analyse(pg, pno) {
+     const { G, T, H, V, B, A } = pg, ST = findStaves(H); if (!ST.length) return [];
+@@ -7370,52 +7573,88 @@
+     const staffOf = y => ST.reduce((b, s) => Math.abs(y - (s.ys[0] + s.ys[4]) / 2) < Math.abs(y - (b.ys[0] + b.ys[4]) / 2) ? s : b);
+     for (const s of ST) { s.g = []; s.page = pno; }
+-    for (const g of G) { const s = staffOf(g.y); if (s.ys[0] - 7 * s.S <= g.y && g.y <= s.ys[4] + 7 * s.S) s.g.push(g); }
++    const LG = H.filter(h => h.x1 - h.x0 < 6 * ST[0].S).concat(pg.L || []);
++    const led = (s, g) => {                                                              // 머리에서 보표까지 덧줄이 이어져 있는 정도 (0~1)
++      const S = s.S, up = g.y < s.ys[0], d = up ? s.ys[0] - g.y : g.y - s.ys[4]; if (d < .8 * S) return 2; if (d > 9 * S) return -1; const n = Math.floor(d / S + .3); let c = 0;
++      for (let k = 1; k <= n; k++) { const y = up ? s.ys[0] - k * S : s.ys[4] + k * S; if (LG.some(l => Math.abs(l.y - y) < .3 * S && l.x0 - .3 * S < g.x && g.x < l.x1 + .3 * S)) c++; } return c / n;
++    };
++    const owner = g => { const a = staffOf(g.y); if (!HEAD[g.c]) return a; let b = a, m = led(a, g); for (const s of ST) if (s !== a) { const q = led(s, g); if (q > m + .3) { m = q; b = s; } } return b; };
++    ST.sort((a, b) => a.ys[0] - b.ys[0]); const sys = [];
++    for (const s of ST) { const l = sys[sys.length - 1], q = l && l[l.length - 1]; s.link = q && q.ys[4] < s.ys[0] ? V.filter(v => v.y0 <= q.ys[4] + 1 && v.y1 >= s.ys[0] - 1) : []; if (s.link.length) l.push(s); else sys.push([s]); }
++    const barV = new Set(), HD = G.filter(g => HEAD[g.c]);
++    for (const s of ST) {
++      const S = s.S, top = s.ys[0], bot = s.ys[4], hd = HD.filter(h => h.y > top - 9 * S && h.y < bot + 9 * S);
++      const headEnd = v => hd.some(h => (Math.abs(h.xr - v.x) < .22 * S && Math.abs(h.y - v.y1) < .8 * S) || (Math.abs(h.xl - v.x) < .22 * S && Math.abs(h.y - v.y0) < .8 * S));   // 위 기둥은 머리 오른쪽 끝, 아래 기둥은 왼쪽 끝에 붙는다
++      s.span = V.filter(v => s.x0 - 3 <= v.x && v.x <= s.x1 + 3 && v.y0 <= top + .3 * S && v.y1 >= bot - .3 * S).sort((a, b) => a.x - b.x); s.mg = [];
++      for (const v of s.span) { if (headEnd(v)) continue; const l = s.mg[s.mg.length - 1]; if (l && v.x - l.xe < 1.6 * S) { if (v.w > l.w) l.x = v.x; l.w = Math.max(l.w, v.w); l.n++; l.xe = v.x; l.vs.push(v); } else s.mg.push({ x: v.x, xe: v.x, w: v.w, n: 1, vs: [v] }); }
++      s.mg = s.mg.filter(b => b.x > s.x0 + 2 * S);
++    }
++    for (const sy of sys) {
++      const N = sy.length, S = sy[0].S, U = [];
++      if (N > 1) {
++        sy.forEach((s, j) => s.mg.forEach(b => { const u = U.find(u => !(j in u.by) && Math.abs(u.x - b.x) < .9 * S); if (u) u.by[j] = b; else U.push({ x: b.x, by: { [j]: b } }); }));
++        for (const u of U) {
++          sy.forEach((s, j) => { if (j in u.by) return; const vs = s.span.filter(v => Math.abs(v.x - u.x) < .15 * S); if (vs.length) u.by[j] = { x: vs[0].x, w: vs[0].w, n: 1, vs }; });
++          const js = Object.keys(u.by), exact = N === 2 && js.length === 1 && u.by[js[0]].vs.some(v => Math.abs(v.y0 - sy[js[0]].ys[0]) < .12 * S && Math.abs(v.y1 - sy[js[0]].ys[4]) < .12 * S);
++          u.ok = js.length === N || exact || (N > 2 && js.length >= .6 * N);
++        }
++        sy.forEach((s, j) => { s.mg = U.filter(u => u.ok).map(u => u.by[j] || { x: u.x, w: 0, n: 1, vs: [] }).sort((a, b) => a.x - b.x); });
++      }
++      for (const s of sy) for (const b of s.mg) for (const v of b.vs) barV.add(v);
++    }
++    for (const g of G) { const s = owner(g); if (s.ys[0] - 7 * s.S <= g.y && g.y <= s.ys[4] + 7 * s.S) s.g.push(g); }
+     for (const s of ST) {
+       const S = s.S, top = s.ys[0], bot = s.ys[4], heads = s.g.filter(g => HEAD[g.c]);
+-      const headEnd = v => heads.some(h => Math.abs(h.x - v.x) < 1.3 * S && (Math.abs(h.y - v.y0) < .8 * S || Math.abs(h.y - v.y1) < .8 * S));
+-      const raw = V.filter(v => s.x0 - 3 <= v.x && v.x <= s.x1 + 3 && v.y0 <= top + .3 * S && v.y1 >= bot - .3 * S && !headEnd(v)).sort((a, b) => a.x - b.x);
+-      let mg = [];
+-      for (const v of raw) { const l = mg[mg.length - 1]; if (l && v.x - l.x < 1.6 * S) { if (v.w > l.w) l.x = v.x; l.w = Math.max(l.w, v.w); l.n++; } else mg.push({ x: v.x, w: v.w, n: 1 }); }
+-      mg = mg.filter(b => b.x > s.x0 + 2 * S);
++      const mg = s.mg;
+       const dots = s.g.filter(g => RDOT.has(g.c)).map(g => ({ x: g.x, y: g.y }));
+-      for (const g of s.g) if (g.c === '.' && g.y > top && g.y < bot && mg.some(b => Math.abs(g.x - b.x) < 1.6 * S) && s.g.some(q => q !== g && q.c === '.' && Math.abs(q.x - g.x) < .5 && Math.abs(q.y - g.y) > .7 * S && Math.abs(q.y - g.y) < 1.3 * S)) { g.rep = true; dots.push({ x: g.x, y: g.y }); }
++      for (const g of s.g) if (g.c === '.' && g.y > top && g.y < bot && mg.some(b => g.x - b.x > -1.6 * S && g.x - b.x < 2.2 * S) && s.g.some(q => q !== g && q.c === '.' && Math.abs(q.x - g.x) < .5 && Math.abs(q.y - g.y) > .7 * S && Math.abs(q.y - g.y) < 1.3 * S)) { g.rep = true; dots.push({ x: g.x, y: g.y }); }
+       for (const a of A) if (a.x1 - a.x0 < .8 * S && a.y1 - a.y0 < .8 * S) dots.push({ x: (a.x0 + a.x1) / 2, y: (a.y0 + a.y1) / 2 });
+       const rep = (b, sg) => dots.filter(q => sg * (q.x - b.x) > 0 && sg * (q.x - b.x) < 2.2 * S && q.y > top + .6 * S && q.y < bot - .6 * S).length >= 2;
+       for (const b of mg) { b.repL = rep(b, 1); b.repR = rep(b, -1); }
+       s.bars = mg;
+-      const stems = V.filter(v => !mg.some(b => Math.abs(v.x - b.x) < .2) && v.y1 - v.y0 > 1.2 * S && top - 8 * S < v.y0 && v.y1 < bot + 8 * S);
++      const stems = V.filter(v => !barV.has(v) && v.y1 - v.y0 > 1.2 * S && top - 12 * S < v.y0 && v.y1 < bot + 12 * S);
++      mergeStems(stems, S);
+       const groups = new Map(), add = (k, h) => { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(h); };
+-      const nrm = heads.filter(h => h.size >= .85 * main);
++      const mx = [s.x0].concat(mg.map(b => b.x), [s.x1 + 1]), cue = mx.slice(1).map((b, i) => [mx[i], b]).filter(([a, b]) => { const q = heads.filter(h => h.x >= a && h.x < b); return q.length > 1 && q.every(h => h.size < .85 * main && h.size > .5 * main); });
++      const big = g => g.size >= .85 * main || (g.size > .5 * main && cue.some(([a, b]) => g.x >= a && g.x < b)), nrm = heads.filter(big);
++      const twins = [], ends = stems.map(() => [0, 0]), side = (h, v) => ({ right: v.x > h.x, e: Math.abs(v.x - (v.x > h.x ? h.xr : h.xl)), low: Math.abs(h.y - v.y1) < .7 * S && h.y - v.y0 > 1.5 * S, high: Math.abs(h.y - v.y0) < .7 * S && v.y1 - h.y > 1.5 * S });
++      const reach = (h, v) => Math.abs(v.x - h.x) <= (h.xr - h.xl) / 2 + .35 * S && v.y0 - .7 * S <= h.y && h.y <= v.y1 + .7 * S, stemmed = h => HEAD[h.c] !== 'whole' && HEAD[h.c] !== 'breve';
++      for (const h of nrm) if (stemmed(h)) stems.forEach((v, i) => { if (!reach(h, v)) return; const q = side(h, v); if (q.e < .3 * S) { if (q.low && q.right) ends[i][0]++; if (q.high && !q.right) ends[i][1]++; } });
+       for (const h of nrm) {
+-        const hw = (h.xr - h.xl) / 2; let best = null, bd = 1e9;
+-        stems.forEach((v, i) => { const dx = Math.abs(v.x - h.x); if (dx <= hw + .35 * S && v.y0 - .7 * S <= h.y && h.y <= v.y1 + .7 * S && dx < bd) { bd = dx; best = i; } });
++        let best = null, bd = 1e9, up = null, dn = null;
++        if (stemmed(h)) stems.forEach((v, i) => {
++          if (!reach(h, v)) return; const q = side(h, v), d = q.e + (q.low && !q.right || q.high && q.right ? .9 * S : 0) + (q.low && q.right || q.high && !q.right ? 0 : .15 * S);
++          if (d < bd) { bd = d; best = i; }
++          if (q.e < .3 * S && !(ends[i][0] && ends[i][1])) { if (q.low && q.right) up = i; if (q.high && !q.right) dn = i; }
++        });
++        if (up !== null && dn !== null) { best = up; twins.push(Object.assign({}, h, { stem: dn, twin: h })); h.twin = twins[twins.length - 1]; }
+         h.stem = best; if (best !== null) add('s' + best, h);
+       }
++      for (const h of twins) add('s' + h.stem, h);
+       const loose = nrm.filter(h => h.stem === null).sort((a, b) => a.x - b.x); let gi = 0;
+-      loose.forEach((h, j) => { if (j && h.x - loose[j - 1].x > .6 * S) gi++; add('x' + gi, h); });
+-      for (const g of s.g) if (DOT.has(g.c) && g.size >= .85 * main && !g.rep) {
+-        const c = nrm.filter(h => g.x - h.xr > 0 && g.x - h.xr < 2.6 * S && Math.abs(g.y - h.y) < .85 * S);
+-        if (c.length) { c.sort((a, b) => (Math.round(Math.abs(g.y - a.y) / (.3 * S)) - Math.round(Math.abs(g.y - b.y) / (.3 * S))) || ((g.x - a.xr) - (g.x - b.xr))); c[0].dots = (c[0].dots || 0) + 1; }
+-      }
++      loose.forEach((h, j) => { const l = loose[j - 1]; if (j && (h.x - l.x > .6 * S) && !(HEAD[h.c] === HEAD[l.c] && !stemmed(h) && h.xl - l.xr < .15 * S)) gi++; add('x' + gi, h); });
++      for (const hs of groups.values()) { const r = Math.max(...hs.map(h => h.xr)); for (const h of hs) if (!h.stem || !h.twin || h.gr === undefined || r < h.gr) h.gr = r; }
++      for (const g of s.g.filter(g => DOT.has(g.c) && big(g) && !g.rep).sort((a, b) => a.x - b.x)) {
++        const off = h => { const k = Math.round((h.y - top) / (S / 2)); return k % 2 ? Math.abs(g.y - h.y) : Math.min(Math.abs(g.y - h.y + .5 * S), Math.abs(g.y - h.y - .5 * S) + .1 * S, Math.abs(g.y - h.y) + .15 * S); };
++        const c = nrm.filter(h => g.x - h.xr > 0 && g.x - h.xr < 2.6 * S && Math.abs(g.y - h.y) < .85 * S && !(h.dl || []).some(q => g.x - q.x < .25 * S || g.x - q.x > 1.2 * S || Math.abs(g.y - q.y) > .25 * S));
++        if (!c.length) continue; const cost = h => 1.2 * Math.max(0, g.x - h.gr) + 2 * off(h), h = c.reduce((a, b) => cost(b) < cost(a) ? b : a);
++        (h.dl = h.dl || []).push(g); h.dots = h.dl.length;
++      }
++      for (const h of twins) h.dots = h.twin.dots;
+       const beams = [];
+       for (const pts of B) { const xs = pts.map(q => q.x), ys = pts.map(q => q.y), x0 = Math.min(...xs), x1 = Math.max(...xs), r = beamAt(pts, (x0 + x1) / 2); if (r && r[1] >= .3 * S && r[1] <= .75 * S && x1 - x0 >= .7 * S && top - 9 * S < Math.min(...ys) && Math.max(...ys) < bot + 9 * S) beams.push([x0, x1, pts]); }
+-      const ev = [];
++      const ev = [], tb = Math.max(.6, .35 * S);
+       for (const [k, hs] of groups) {
+-        const x = Math.min(...hs.map(h => h.x)), kind = HEAD[hs[0].c], v = k[0] === 's' ? stems[+k.slice(1)] : null; let nb = 0, nf = 0;
++        const x = Math.min(...hs.map(h => h.x)), kind = HEAD[hs[0].c], v = k[0] === 's' ? stems[+k.slice(1)] : null; let nb = 0, nf = 0, bi;
+         if (v) {
+-          for (const [x0, x1, pts] of beams) if (x0 - .6 <= v.x && v.x <= x1 + .6) { const r = beamAt(pts, Math.min(Math.max(v.x, x0 + .01), x1 - .01)); if (r && v.y0 - .6 * S <= r[0] && r[0] <= v.y1 + .6 * S) nb++; }
+-          for (const g of s.g) if (FLAG[g.c] && Math.abs(g.x - v.x) < 1.3 * S && g.xl >= v.x - .8 * S && v.y0 - 1.5 * S <= g.y && g.y <= v.y1 + 1.5 * S) nf = Math.max(nf, FLAG[g.c]);
++          for (const [x0, x1, pts] of beams) if (x0 - tb <= v.x && v.x <= x1 + tb) { const r = beamAt(pts, Math.min(Math.max(v.x, x0 + .01), x1 - .01)); if (r && v.y0 - .6 * S <= r[0] && r[0] <= v.y1 + .6 * S) { nb++; if (bi === undefined || x1 - x0 > beams[bi][1] - beams[bi][0]) bi = beams.findIndex(q => q[2] === pts); } }
++          for (const g of G) if (FLAG[g.c] && Math.abs(g.x - v.x) < 1.3 * S && g.xl >= v.x - .8 * S && v.y0 - 1.5 * S <= g.y && g.y <= v.y1 + 1.5 * S) nf = Math.max(nf, FLAG[g.c]);
+         }
+         let base = { black: 1, half: 2, whole: 4, breve: 8 }[kind]; if (kind === 'black') base = 1 / Math.pow(2, nb + nf);
+         const xr = Math.max(...hs.map(h => h.xr)), dots2 = Math.max(0, ...hs.map(h => h.dots || 0));
+-        ev.push({ t: 'n', x, xr, heads: hs.slice().sort((a, b) => b.y - a.y), dur: base * (dots2 === 1 ? 1.5 : dots2 >= 2 ? 1.75 : 1), base, dots: dots2, up: v ? (v.y0 + v.y1) / 2 < sum(hs.map(h => h.y)) / hs.length : null });
+-      }
+-      for (const g of s.g) if (g.c in REST && g.size >= .85 * main) ev.push({ t: 'r', x: g.x, xr: g.xr, dur: REST[g.c], base: REST[g.c], dots: 0, y: g.y });
+-      for (const e of ev) if (e.t === 'r' && e.dur !== 'R1') { const n = s.g.filter(g => DOT.has(g.c) && !g.rep && g.x - e.xr > 0 && g.x - e.xr < 1.6 * S && Math.abs(g.y - e.y) < 1.5 * S).length; if (n) { e.dur *= 1.5; e.dots = n; } }
++        ev.push({ t: 'n', bm: bi, vy: (v ? [v.y0, v.y1] : []).concat(hs.map(h => h.y)), x, xr, xl: Math.min(...hs.map(h => h.xl)), vx: v ? v.x : null, tw: hs.some(h => h.twin), heads: hs.slice().sort((a, b) => b.y - a.y), dur: base * (dots2 === 1 ? 1.5 : dots2 >= 2 ? 1.75 : 1), base, dots: dots2, up: v ? (v.y0 + v.y1) / 2 < sum(hs.map(h => h.y)) / hs.length : null });
++      }
++      for (const g of s.g) if (g.c in REST && big(g)) ev.push({ t: 'r', x: g.x, xr: g.xr, xl: g.xl, dur: REST[g.c], base: REST[g.c], dots: 0, y: g.y });
++      for (const e of ev) if (e.t === 'r' && e.dur !== 'R1') { const q = s.g.filter(g => DOT.has(g.c) && !g.rep && g.x - e.xr > 0 && g.x - e.xr < 1.6 * S && Math.abs(g.y - e.y) < 1.5 * S), n = q.length && s.g.some(g => DOT.has(g.c) && g.x - q[0].x > .3 * S && g.x - q[0].x < 1.1 * S && Math.abs(g.y - q[0].y) < .25 * S) ? 2 : q.length; if (n) { e.dur *= n > 1 ? 1.75 : 1.5; e.dots = Math.min(n, 2); } }
+       ev.sort((a, b) => a.x - b.x);
+-      const tr = s.g.concat(T.filter(t => t.y >= top - 6 * S && t.y <= bot + 6 * S && /Italic|Bold/.test(t.font)));
+-      for (const g of tr) if ((TUP.has(g.c) || (g.c === '3' && /Italic/.test(g.font))) && g.x > s.x0 + 6 * S) {
+-        for (const e of ev.slice().sort((a, b) => Math.abs((a.x + a.xr) / 2 - g.x) - Math.abs((b.x + b.xr) / 2 - g.x)).slice(0, 3)) if (e.dur !== 'R1') { e.dur = e.dur * 2 / 3; e.trip = true; }
+-      }
+       s.ev = ev;
+       s.ott = [];
+@@ -7423,7 +7662,15 @@
+       s.arcs = A.filter(a => a.x1 - a.x0 >= .6 * S && a.y1 - a.y0 < 4 * S && top - 7 * S < a.y0 && a.y1 < bot + 7 * S);
+       s.volta = [];
+-      for (const t of T.filter(t => t.y > top - 6 * S && t.y < top && '123456'.includes(t.c) && t.x > s.x0).sort((a, b) => a.x - b.x)) if (T.some(u => u.c === '.' && u.x - t.x > 0 && u.x - t.x < 1.5 * S && Math.abs(u.y - t.y) < 2)) { const ln = H.filter(h => h.y > top - 7 * S && h.y < top && h.x0 - 2 * S <= t.x && t.x <= h.x1 && h.x1 - h.x0 > 3 * S); s.volta.push({ n: +t.c, x: t.x, x1: ln.length ? Math.max(...ln.map(h => h.x1)) : s.x1 }); }
++      const br = H.filter(h => h.y > top - 9 * S && h.y < top - S && h.x1 - h.x0 > 3 * S && !ST.some(q => q !== s && q.ys.some(y => Math.abs(y - h.y) < .2 * S) && h.x1 - h.x0 > .8 * (q.x1 - q.x0))), hk = h => V.some(v => Math.abs(v.x - h.x0) < .4 * S && Math.abs(v.y0 - h.y) < .5 * S && v.y1 - v.y0 > .7 * S);
++      const far = h => { let x = h.x1; for (let q; q = br.find(k => Math.abs(k.y - h.y) < .3 * S && k.x1 > x + S && k.x0 > h.x0 + S && k.x0 < x + 1.5 * S && !hk(k)); ) x = q.x1; return x; };
++      for (const t of T.filter(t => t.y > top - 8 * S && t.y < top && '123456'.includes(t.c)).sort((a, b) => a.x - b.x)) {
++        const h = br.filter(h => h.x0 - (hk(h) ? 2 : .5) * S <= t.x && t.x < h.x0 + 7 * S && t.x < h.x1 && t.y > h.y - .5 * S && t.y - h.y < 4 * S).sort((a, b) => b.x0 - a.x0)[0]; if (!h) continue;
++        const l = s.volta.find(q => Math.abs(q.x0 - h.x0) < S), dot = T.some(u => u.c === '.' && u.x - t.x > 0 && u.x - t.x < 1.5 * S && Math.abs(u.y - t.y) < 2), alone = !T.some(u => u !== t && /[0-9A-Za-z]/.test(u.c) && Math.abs(u.y - t.y) < 1 && Math.abs(u.x - t.x) < S);
++        if (l) { if ((dot || alone) && t.x - l.tx > .5 * S && t.x - l.tx < 4 * S && Math.abs(t.y - l.ty) < .5 * S && +t.c > +l.n.slice(-1)) { l.n += ', ' + t.c; l.tx = t.x; } }
++        else if (t.x < h.x0 + 4 * S && (dot || alone && hk(h))) s.volta.push({ n: t.c, x: Math.max(t.x, h.x0 + .3 * S), tx: t.x, ty: t.y, x0: h.x0, x1: far(h) });
++      }
++      s.vc = 0; for (const h of br) if (h.x0 < s.x0 + 1.5 * S && !hk(h) && !s.volta.some(v => Math.abs(v.x0 - h.x0) < S)) s.vc = Math.max(s.vc, far(h));   // 앞 단에서 넘어온 괄호 선
+       s.clefs = s.g.filter(g => CLEFGLYPH.has(g.c)).sort((a, b) => a.x - b.x);
+-      s.acc = s.g.filter(g => g.c in ACC && g.size >= .8 * main).sort((a, b) => a.x - b.x);
++      s.acc = s.g.filter(g => g.c in ACC && (g.size >= .8 * main || big(g))).sort((a, b) => a.x - b.x);
+       const tsd = s.g.filter(g => g.c in TS && /Maestro|Leland|F1$/.test(g.font) && g.y > top - .5 * S && g.y < bot + .5 * S).sort((a, b) => a.x - b.x), used = new Set(); s.ts = [];
+       tsd.forEach((a, i) => { if (used.has(i)) return; for (let j = i + 1; j < tsd.length; j++) { const b = tsd[j]; if (!used.has(j) && Math.abs(a.x - b.x) < S && Math.abs(a.y - b.y) > 1.2 * S) { const [u, l] = a.y < b.y ? [a, b] : [b, a]; used.add(i); used.add(j); s.ts.push([a.x, [TS[u.c], TS[l.c]]]); break; } } });
+@@ -7431,26 +7678,23 @@
+       s.ts.sort((a, b) => a[0] - b[0]);
+     }
+-    ST.sort((a, b) => a.ys[0] - b.ys[0]); const sys = [];
+-    for (const s of ST) {
+-      const l = sys[sys.length - 1];
+-      if (l) { const q = l[l.length - 1], link = V.filter(v => v.y0 <= q.ys[4] + 1 && v.y1 >= s.ys[0] - 1); if (link.length && q.ys[4] < s.ys[0]) { l.push(s); s.linkBars = link.some(v => s.bars.some(b => Math.abs(v.x - b.x) < 1)); continue; } }
+-      s.linkBars = false; sys.push([s]);
+-    }
++    tuplets(ST, T);
++    for (const s of ST) s.linkBars = s.link.some(v => s.bars.some(b => Math.abs(v.x - b.x) < 1));
+     return sys;
+   }
+ 
+   const adj = (e, g, S, lim) => e.t === 'n' && e.heads.some(h => Math.abs(h.y - g.y) < .4 * S && h.xl - g.xr > 0 && h.xl - g.xr < lim * S);
+-  function freeKeys(acc, ev, tsx, S, clefs, clef0, s) {
+-    let fr = acc.filter(g => !ev.some(e => adj(e, g, S, 1.2)) && (tsx === null || g.x < tsx)); if (!fr.length) return null;
++  function freeKeys(acc, ev, tsx, S, clefs, clef0, s, old) {
++    let fr = acc.filter(g => g.y > s.ys[0] - .8 * S && g.y < s.ys[4] + .8 * S && !ev.some(e => adj(e, g, S, 1.2)) && (tsx === null || g.x < tsx)); if (!fr.length) return null;
+     const notes = ev.filter(e => e.t === 'n'), first = notes.length ? Math.min(...notes.map(e => e.x)) : 1e9, last = notes.length ? Math.max(...notes.map(e => e.xr)) : -1;
+     fr = fr.filter(g => g.xr < first + .1 || g.x > last); if (!fr.length) return null;
+     const one = g0 => {
+-      if (!g0.length) return null; const run = g0.filter(g => Math.abs(ACC[g.c]) === 1);
+-      if (g0.some(g => Math.abs(ACC[g.c]) > 1)) return null;
+-      for (let i = 1; i < g0.length; i++) if (g0[i].x - g0[i - 1].x > 2.2 * S) return null;
+-      if (!run.length) return [0, {}];
+-      const sg = ACC[run[0].c], km = {};
+-      for (let j = 0; j < run.length; j++) { const g = run[j], cc = clefs.filter(q => q.x < g.x), c = cc.length ? CLEF[cc[cc.length - 1].c] : clef0; if (ACC[g.c] !== sg || j >= 7 || stepOf(s, g.y, c)[0] !== CIRC[sg][j]) return null; km[CIRC[sg][j]] = sg; }
+-      return [sg * run.length, km];
++      if (!g0.length) return null; const stp = g => { const cc = clefs.filter(q => q.x < g.x); return stepOf(s, g.y, cc.length ? CLEF[cc[cc.length - 1].c] : clef0)[0]; };
++      const own = g => notes.some(e => e.heads.some(h => Math.abs(h.y - g.y) < .4 * S && h.xl - g.xr > 0 && h.xl - g.xr < 3.2 * S));                      // 음표에 딸린 임시표일 수 있는 것
++      const run = g0.filter(g => ACC[g.c]), nat = g0.filter(g => !ACC[g.c]);
++      if (!run.length) return old && nat.length === Math.abs(old) && nat.every((g, j) => stp(g) === CIRC[Math.sign(old)][j]) ? [0, {}, nat] : null;
++      const sg = ACC[run[0].c], km = {}; let j = 0; if (Math.abs(sg) !== 1) return null;
++      while (j < run.length && j < 7 && ACC[run[j].c] === sg && stp(run[j]) === CIRC[sg][j] && (!j || run[j].x - run[j - 1].x < 2.2 * S)) km[CIRC[sg][j++]] = sg;
++      const gs = run.slice(0, j); if (!j || run.slice(j).some(g => !own(g)) || (sg * j !== old && gs.every(own))) return null;
++      return [sg * j, km, gs.concat(nat.filter(g => !own(g)))];
+     };
+     return [one(fr.filter(g => g.x < first)), one(fr.filter(g => g.x > last))];
+@@ -7461,15 +7705,17 @@
+     for (let i = 0; i < xs.length - 1; i++) {
+       const a = xs[i], b = xs[i + 1], left = i ? bars[i - 1] : null, right = bars[i];
+-      if (st.pend) { st.keyN = st.pend[0]; st.key = st.pend[1]; st.pend = null; }
++      const k0 = st.keyN, no = st.no && st.no.has(i); if (st.pend) { if (!no) { st.keyN = st.pend[0]; st.key = st.pend[1]; } st.pend = null; }
+       const ml = s.ev.filter(e => e.x >= a && e.x < b), acc = s.acc.filter(g => g.x >= a && g.x < b), cl = s.clefs.filter(g => g.x >= a && g.x < b); let tsx = null;
+       for (const [x, t] of s.ts) if (x >= a && x < b) { st.meter = t; if (tsx === null) tsx = x; }
+-      const fk = freeKeys(acc, ml, tsx, S, cl, st.clef, s); let taken = new Set();
+-      if (fk && (fk[0] || fk[1])) { taken = new Set(acc.filter(g => !ml.some(e => adj(e, g, S, 1.2)))); if (fk[0]) { st.keyN = fk[0][0]; st.key = fk[0][1]; } else if (i === 0 && cl.length) { st.keyN = 0; st.key = {}; } if (fk[1]) st.pend = fk[1]; }
+-      else if (i === 0 && cl.length) { st.keyN = 0; st.key = {}; }
++      const fk = no ? null : freeKeys(acc, ml, tsx, S, cl, st.clef, s, st.keyN); let taken = new Set();
++      if (fk && (fk[0] || fk[1])) { taken = new Set([...(fk[0] ? fk[0][2] : []), ...(fk[1] ? fk[1][2] : [])]); if (fk[0]) { st.keyN = fk[0][0]; st.key = fk[0][1]; } else if (i === 0 && cl.length) { st.keyN = 0; st.key = {}; } if (fk[1]) st.pend = fk[1]; }
++      else if (i === 0 && cl.length && !no) { st.keyN = 0; st.key = {}; }
++      if (st.set && i in st.set) { const n = st.keyN = st.set[i]; st.key = {}; for (let j = 0; j < Math.abs(n); j++) st.key[CIRC[Math.sign(n)][j]] = Math.sign(n); }
++      if (st.log) st.log[i] = [k0, st.keyN];
+       let cur = st.clef; const fx = ml.length ? Math.min(...ml.map(e => e.x)) : 1e9; for (const g of cl) if (g.x < fx) cur = CLEF[g.c];
+       const startclef = cur, local = {}, oe = [];
+       for (const e0 of ml) {
+         for (const g of cl) if (g.x < e0.x) cur = CLEF[g.c];
+-        const e = Object.assign({}, e0, { ps: [] });
++        const e = Object.assign({}, e0, { ps: [], y0: e0.t === 'n' ? Math.min(...e0.heads.map(h => h.y)) : e0.y });
+         if (e.t === 'n') for (const h of e.heads) {
+           let [sp, oc] = stepOf(s, h.y, cur), alt = null, ex = false; oc += sum(s.ott.filter(q => q[0] <= e.x && e.x <= q[1]).map(q => q[2]));
+@@ -7484,18 +7730,58 @@
+       const mt = st.meter ? st.meter[0] * 4 / st.meter[1] : null;
+       for (const e of oe) if (e.dur === 'R1') { e.dur = mt || 4; e.full = true; }
+-      out.push({ page: s.page, s, S, x0: a, x1: b, ev: oe, startclef, keyN: st.keyN, meter: st.meter, mt, fwd: !!(left && left.repL), bak: !!right.repR, volta: s.volta.filter(q => q.x >= a && q.x < b), ott: oe.some(e => s.ott.some(q => q[0] <= e.x && e.x <= q[1])) });
++      out.push({ page: s.page, s, S, x0: a, x1: b, ev: oe, startclef, keyN: st.keyN, meter: st.meter, mt, fwd: !!(left && left.repL), bak: !!right.repR, volta: s.volta.filter(q => q.x >= a && q.x < b), vc: s.vc, ott: oe.some(e => s.ott.some(q => q[0] <= e.x && e.x <= q[1])) });
+     }
+     return out;
+   }
++  function columns(ev, S) {
++    const opp = (a, b) => a.up != null && b.up != null && a.up !== b.up, bare = (a, b) => a.t === 'n' && b.t === 'n' && (a.up === null) !== (b.up === null);
++    const late = (w, o) => w.up === null && w.dur >= 4 && o.dots > 0 && w.x > o.x && bare(w, o);                                      // 점음표의 점을 피해 오른쪽으로 밀린 온음표
++    const same = (a, b) => Math.abs(a.x - b.x) < .45 * S || ((opp(a, b) || bare(a, b)) && Math.min(a.xr, b.xr) - Math.max(a.xl, b.xl) > (late(a, b) || late(b, a) ? -.8 : -.12) * S) || (opp(a, b) && Math.abs(a.vx - b.vx) < .2 * S);
++    const cs = []; for (const e of ev) { const l = cs[cs.length - 1]; if (l && l.some(q => same(q, e))) l.push(e); else cs.push([e]); } return cs;
++  }
+   function split(m) {
+-    const ev = m.ev, mt = m.mt; if (!ev.length) return { 1: [] };
++    const ev = m.ev, mt = m.mt, S = m.S, eps = 1e-3; if (!ev.length) return { 1: [] };
++    const solo = () => { let t = 0; for (const e of ev) { e.on = t; t += e.dur; } return { 1: ev }; };
++    const tot = sum(ev.map(e => e.dur)), cs = columns(ev, S), multi = cs.some(c => c.length > 1);
++    if (!multi && (mt === null || tot <= mt + .01)) return solo();
++    if (cs.some(c => c.length > 2)) return oldSplit(m);
++    const mid = (m.s.ys[0] + m.s.ys[4]) / 2, home = e => e.t === 'r' ? (e.y < mid + 1.2 * S ? 0 : 1) : e.up === null ? -1 : e.up ? 0 : 1;
++    let st = [{ d: [0, 0], used: [0, 0], t: -1, c: 0, p: null }];                         // d: 두 성부가 끝난 때, t: 앞 열의 시각, c: 벌점
++    for (const col of cs) {
++      const nx = new Map(), ways = col.length > 1 ? [[0, 1], [1, 0]] : [[0], [1]];
++      for (const q of st) for (const w of ways) {
++        const lo = Math.max(...w.map(v => q.d[v])), T = q.d.filter(x => x > q.t + eps && x >= lo - eps).sort((a, b) => a - b)[0]; if (T === undefined) continue;
++        const alt = col.some(e => e.tw && e.dots === 1) ? [0, 1, 2, 3] : [0];
++        for (const a of alt) {
++          let c = q.c; const d = q.d.slice(), used = q.used.slice(), got = [];
++          col.forEach((e, i) => {
++            const v = w[i], h = home(e), cut = a >> i & 1 && e.tw && e.dots === 1; if (a >> i & 1 && !cut) c = 99;
++            if (q.d[v] < T - eps) c += q.used[v] ? .9 : .3; if (h >= 0 && h !== v) c += e.t === 'r' ? .1 : .45; if (cut) c += .25;
++            d[v] = T + (cut ? e.base * (e.tm ? e.tm[1] / e.tm[0] : 1) : e.dur); used[v] = 1; got.push([e, v, T, cut]);
++          });
++          if (col.length > 1) { const [p, r] = col[0].y0 <= col[1].y0 ? [0, 1] : [1, 0]; if (home(col[p]) < 0 || home(col[r]) < 0) c += w[p] > w[r] ? .2 : 0; }
++          if (c > 20) continue; const k = d.map(x => Math.round(x * 96)).join() + '/' + Math.round(T * 96) + '/' + used; if (!nx.has(k) || nx.get(k).c > c) nx.set(k, { d, used, t: T, c, p: q, got });
++        }
++      }
++      st = [...nx.values()].sort((a, b) => a.c - b.c).slice(0, 400); if (!st.length) return oldSplit(m);
++    }
++    const fin = q => { const e = Math.max(...q.d); let c = q.c; if (mt) { if (Math.abs(e - mt) > .01) c += 3 + Math.abs(e - mt); for (const v of [0, 1]) if (q.used[v] && q.d[v] < mt - .01) c += .3; } return c + (q.used[0] && q.used[1] ? .1 : 0); };
++    const best = st.reduce((a, b) => fin(b) < fin(a) ? b : a); if (!multi && fin(best) > 1.6) return solo();
++    const vs = { 1: [], 2: [] }; for (let q = best; q && q.got; q = q.p) for (const [e, v, T, cut] of q.got) { e.on = T; if (cut) { e.dots = 0; e.dur = e.base * (e.tm ? e.tm[1] / e.tm[0] : 1); } vs[v + 1].push(e); }
++    for (const v of [1, 2]) vs[v].sort((a, b) => a.on - b.on);
++    const quiet = v => vs[v].every(e => e.t === 'r'), full = v => vs[v].length && Math.abs(sum(vs[v].map(e => e.dur)) - mt) < .01;
++    if (quiet(2) && (full(1) || !vs[2].length)) return { 1: vs[1] }; if (quiet(1) && (full(2) || !vs[1].length)) return { 1: vs[2] };
++    return vs;
++  }
++  function oldSplit(m) {
++    const solo1 = ev => { let t = 0; for (const e of ev) { e.on = t; t += e.dur; } return { 1: ev }; }, ev = m.ev, mt = m.mt; if (!ev.length) return { 1: [] };
+     const tot = sum(ev.map(e => e.dur)), S = m.S;
+     let samex = false; for (let i = 1; i < ev.length; i++) if (ev[i].t === 'n' && ev[i - 1].t === 'n' && Math.abs(ev[i].x - ev[i - 1].x) < .45 * S) samex = true;
+-    if (!samex && (mt === null || tot <= mt + .01)) return { 1: ev };
++    if (!samex && (mt === null || tot <= mt + .01)) return solo1(ev);
+     const v1 = ev.filter(e => e.t === 'n' && e.up === true), v2 = ev.filter(e => e.t === 'n' && e.up === false), mid = (m.s.ys[0] + m.s.ys[4]) / 2, dd = a => sum(a.map(e => e.dur));
+     for (const e of ev) if (e.t === 'n' && e.up === null) (dd(v2) <= dd(v1) ? v2 : v1).push(e);
+     for (const e of ev) if (e.t === 'r') (e.y < mid + 1.2 * S ? v1 : v2).push(e);
+-    if (!v1.length || !v2.length) return { 1: ev };
+-    return { 1: v1.sort((a, b) => a.x - b.x), 2: v2.sort((a, b) => a.x - b.x) };
++    if (!v1.length || !v2.length) return solo1(ev);
++    const vs = { 1: v1.sort((a, b) => a.x - b.x), 2: v2.sort((a, b) => a.x - b.x) }; for (const v in vs) for (const e of vs[v]) e.Sx = S; timed(vs, mt); return vs;
+   }
+   function timed(vs, mt) {
+@@ -7507,9 +7793,27 @@
+     const map = []; for (let i = 0; i < (pf ? n - 1 : n); i++) map.push([i, 1]); if (pf) map.push([n - 2, 2]);
+     const nparts = Math.max(...map.map(q => q[0])) + 1, seq = Array.from({ length: nparts }, () => []);
++    const cf = y => { const g = y.clefs[0]; return g ? CLEF[g.c] : null; }, pair = y => y.length > 1 && (y[y.length - 1].linkBars || (cf(y[y.length - 2]) !== 'F' && cf(y[y.length - 1]) === 'F'));
++    const slots = y => y.map((_, j) => y.length < n && pf && (pair(y) ? j >= y.length - 2 : y.length === 1 && cf(y[0]) === 'F') ? n - y.length + j : j), firstClef = {};
++    for (const y of systems) slots(y).forEach((k, j) => { firstClef[k] = firstClef[k] || cf(y[j]); });
+     for (const sy of systems) {
+-      const rows = sy.map((s, j) => staffMeasures(s, states[j] = states[j] || { clef: 'G', key: {}, keyN: 0, meter: null, pend: null })), L = Math.max(...rows.map(r => r.length));
++      const sl = slots(sy), st = j => states[sl[j]], all = sy.flatMap(s => s.ts.map(t => [t, s.S]));                              // 박자표는 한 단의 모든 보표에 공통: 한 줄에서 놓쳤으면 옆 보표 것을 쓴다
++      for (const s of sy) { for (const [t] of all) if (!s.ts.some(q => Math.abs(q[0] - t[0]) < 2 * s.S)) s.ts.push([t[0], t[1]]); s.ts.sort((a, b) => a[0] - b[0]); }
++      const mt0 = Object.values(states).map(q => q.meter).find(q => q) || null; sy.forEach((s, j) => { const k = sl[j]; if (!states[k]) states[k] = { clef: 'G', key: {}, keyN: 0, meter: mt0, pend: null, fresh: 1 }; else if (mt0 && !sy.some((_, q) => sl[q] === k && states[k].meter)) states[k].meter = mt0; });
++      if (sy.length > 1) for (let round = 0; round < 4; round++) {                        // 한 보표에만 보이는 조표 변화는 임시표를 잘못 본 것이므로 되돌린다
++        const lg = sy.map((s, j) => { const q = Object.assign({}, st(j), { log: [] }); staffMeasures(s, q); return q.log; }); let hit = false;
++        for (let i = 0; i < Math.max(...lg.map(l => l.length)) && !hit; i++) {
++          const on = lg.map((l, j) => [j, l[i]]).filter(q => q[1] && !(i === 0 && st(q[0]).fresh)), un = on.filter(q => q[1][0] === q[1][1]), ch = on.filter(q => q[1][0] !== q[1][1] && !un.some(u => u[1][1] === q[1][1])); if (!ch.length || !un.length) continue;
++          const first = !systems.indexOf(sy) && !i, real = ch.length > un.length || (ch.length === un.length && ch.some(q => Math.abs(q[1][1]) > 1)); if (first && !real) continue;
++          if (real) for (const [j, q] of un) { if (ch.some(c => c[1][0] === q[0])) { const to = ch.find(c => c[1][0] === q[0])[1][1]; (st(j).set = st(j).set || {})[i] = to; hit = true; } }
++          else for (const [j] of ch) { (st(j).no = st(j).no || new Set()).add(i); hit = true; }
++        }
++        if (!hit) break;
++      }
++      const rows = sy.map((s, j) => { const r = staffMeasures(s, st(j)); delete st(j).no; delete st(j).set; delete st(j).fresh; return r; }), L = Math.max(...rows.map(r => r.length));
+       for (let i = 0; i < L; i++) {
+         const cols = rows.map(r => r[i]); if (cols.every(c => !c || !c.ev.length)) continue;
+-        const mp = {}; cols.forEach((c, j) => { if (!c) return; const [p, sn] = map[j] || [j, 1]; (mp[p] = mp[p] || {})[sn] = c; });
++        const mp = {}; cols.forEach((c, j) => { if (!c) return; const [p, sn] = map[sl[j]] || [sl[j], 1]; (mp[p] = mp[p] || {})[sn] = c; });
++        const c = cols.find(q => q), vl = cols.filter(q => q).flatMap(q => q.volta); const vc = Math.max(0, ...cols.map(q => q && q.vc || 0)); for (const q of cols) if (q) { if (!q.volta.length) q.volta = vl; q.vc = vc; }
++        map.forEach(([p, sn], k) => { if (mp[p] && mp[p][sn]) return; (mp[p] = mp[p] || {})[sn] = { page: c.page, s: c.s, S: c.S, x0: c.x0, x1: c.x1, ev: [{ t: 'r', x: (c.x0 + c.x1) / 2, xl: c.x0, xr: c.x0, dur: c.mt || 4, base: 4, dots: 0, full: true, y: 0, ps: [] }], startclef: (states[k] && states[k].clef) || firstClef[k] || 'G', keyN: c.keyN, meter: c.meter, mt: c.mt, fwd: c.fwd, bak: c.bak, volta: vl, vc, ott: false, blank: true }; });
+         for (let p = 0; p < nparts; p++) seq[p].push(mp[p] || {});
+       }
+@@ -7521,18 +7825,20 @@
+       const lanes = {};
+       for (const mp of part) for (const sn of Object.keys(mp).sort()) {
+-        const m = mp[sn], vs = split(m); m.vs = vs; for (const v in vs) for (const e of vs[v]) e.Sx = m.S; timed(vs, m.mt);
++        const m = mp[sn], vs = split(m); m.vs = vs; 
+         for (const v in vs) for (const e of vs[v]) (lanes[sn + '/' + v] = lanes[sn + '/' + v] || []).push([e, m]);
+       }
++      const after = new Map(), byS = {}; for (const mp of part) for (const sn in mp) (byS[sn] = byS[sn] || []).push(mp[sn]);
++      for (const l of Object.values(byS)) l.forEach((m, i) => { const all = q => q ? Object.values(q.vs).flat().map(e => [e, q]) : []; m.len = Math.max(0, ...all(m).map(q => q[0].on + q[0].dur)); after.set(m, all(m).concat(all(l[i + 1]))); });
+       for (const L of Object.values(lanes)) for (let i = 0; i + 1 < L.length; i++) {
+-        const [e, m] = L[i], [f, nx] = L[i + 1]; if (e.t !== 'n' || f.t !== 'n') continue; const S = m.S, a = m.s.arcs;
++        const [e, m] = L[i]; for (const [f, nx] of [L[i + 1]].concat((after.get(m) || []).filter(q => q[0] !== L[i + 1][0] && (q[1] === m ? Math.abs(q[0].on - e.on - e.dur) < .01 : q[0].on < .01 && m.len - e.on - e.dur < .01)))) { if (e.t !== 'n' || f.t !== 'n') continue; const S = m.S, a = m.s.arcs;
+         for (const p of e.ps) {
+           if (!f.ps.some(r => r[0] === p[0] && r[1] === p[1] && r[2] === p[2])) continue;
+           const ok = a.some(r => e.x - S <= r.x0 && r.x0 <= e.xr + 2.5 * S && r.y0 - 1.5 * S <= p[3] && p[3] <= r.y1 + 1.5 * S && (m.s === nx.s ? (f.x - 2.5 * S <= r.x1 && r.x1 <= f.xr + 1.2 * S) : r.x1 >= m.s.x1 - 3 * S));
+           if (ok) { const k = p.slice(0, 3).join('/'); (e.tieS = e.tieS || new Set()).add(k); (f.tieE = f.tieE || new Set()).add(k); }
+-        }
+-      }
+-    }
+-  }
+-  const DIV = 48, NAMES = { 8: 'breve', 4: 'whole', 2: 'half', 1: 'quarter', .5: 'eighth', .25: '16th', .125: '32nd', .0625: '64th' }, CL = { G: ['G', 2, 0], F: ['F', 4, 0], C: ['C', 3, 0], G8: ['G', 2, -1] }, ACN = { '-2': 'flat-flat', '-1': 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp' };
++        } }
++      }
++    }
++  }
++  let DIV = 48; const NAMES = { 8: 'breve', 4: 'whole', 2: 'half', 1: 'quarter', .5: 'eighth', .25: '16th', .125: '32nd', .0625: '64th' }, CL = { G: ['G', 2, 0], F: ['F', 4, 0], C: ['C', 3, 0], G8: ['G', 2, -1] }, ACN = { '-2': 'flat-flat', '-1': 'flat', 0: 'natural', 1: 'sharp', 2: 'double-sharp' };
+   const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+   function noteXml(e, v, staff, dt, h, chord) {
+@@ -7543,18 +7849,34 @@
+     x += `<voice>${v}</voice>`;
+     if (!e.full) { x += `<type>${NAMES[e.base] || 'quarter'}</type>` + '<dot/>'.repeat(e.dots || 0); if (h && h[4]) x += `<accidental>${ACN[h[2]]}</accidental>`; }
+-    if (e.trip) x += '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+-    if (staff) x += `<staff>${staff}</staff>`; if (nt) x += `<notations>${nt}</notations>`;
++    if (e.tm) x += `<time-modification><actual-notes>${e.tm[0]}</actual-notes><normal-notes>${e.tm[1]}</normal-notes></time-modification>`;
++    if (staff) x += `<staff>${staff}</staff>`; if (e.tp && !chord) nt += e.tp.map(t => `<tuplet type="${t}" number="1" bracket="${e.tq.some(q => q.t === 'r' || q.base >= 1) ? 'yes' : 'no'}"/>`).join(''); if (nt) x += `<notations>${nt}</notations>`;
+     return x + '</note>';
+   }
+   const clefXml = (c, n) => { const [s, l, o] = CL[c]; return `<clef${n ? ` number="${n}"` : ''}><sign>${s}</sign><line>${l}</line>${o ? `<clef-octave-change>${o}</clef-octave-change>` : ''}</clef>`; };
++  // 괄호 구간: 1번 괄호와 바로 다음 괄호가 이어지는 괄호는 되돌이표까지, 나머지는 그려진 선이 끝나는 마디까지
++  function voltas(part) {
++    const F = part.map(mp => Object.values(mp)[0]), st = [], beg = {}, end = {}, bak = i => Object.values(part[i]).some(m => m.bak);
++    part.forEach((mp, i) => { const m = Object.values(mp).find(m => m.volta.length); if (m) st.push([i, m.volta[0]]); });
++    st.forEach(([a, v], k) => {
++      const lim = k + 1 < st.length ? st[k + 1][0] - 1 : part.length - 1; let r = a, b = a, x1 = v.x1; while (r <= lim && !bak(r)) r++;
++      if (r <= lim && (k + 1 < st.length && r === lim || /1/.test(v.n))) b = r;
++      else while (b < lim && b !== r) { const m = F[b], q = F[b + 1]; if (!m || !q) break; if (q.page === m.page && q.x0 > m.x0 + m.S) { if (q.x0 > x1 - 1.5 * m.S) break; } else if (x1 > m.x1 - 2 * m.S && q.vc) x1 = q.vc; else break; b++; }
++      beg[a] = v.n; end[b] = v.n;
++    });
++    return { beg, end };
++  }
+   function toXml(seq, nparts, title) {
+     ties(seq);
+-    const o = [`<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><work><work-title>${esc(title)}</work-title></work><part-list>`], bad = [];
++    const o = [], bad = [];
++    o.push(`<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1"><work><work-title>${esc(title)}</work-title></work><part-list>`);
+     for (let p = 0; p < nparts; p++) o.push(`<score-part id="P${p + 1}"><part-name>Part ${p + 1}</part-name></score-part>`); o.push('</part-list>');
++    const odd = n => seq.some(pt => pt.some(mp => Object.values(mp).some(m => m.ev.some(e => e.tm && e.tm[0] === n)))); DIV = 48 * (odd(5) ? 5 : 1) * (odd(7) ? 7 : 1);
+     const tick = t => Math.round(t * DIV);
++    const l0 = seq.flatMap(pt => Object.values(pt[0] || {})).filter(m => m.ev.length && m.mt && !m.ev.every(e => e.full)).map(m => [Math.max(...Object.values(m.vs).flat().map(e => e.on + e.dur)), m.mt]), pick = l0.length > 0 && l0.every(q => Math.abs(q[0] - l0[0][0]) < .01 && q[0] < q[1] - .01);   // 못갖춘마디: 첫 마디가 모든 보표에서 똑같이 짧다
++    if (pick) for (const pt of seq) for (const m of Object.values(pt[0] || {})) for (const e of m.ev) if (e.full) e.dur = l0[0][0];
+     for (let p = 0; p < nparts; p++) {
+-      o.push(`<part id="P${p + 1}">`); const part = seq[p], two = new Set(part.flatMap(mp => Object.keys(mp))).size > 1, prev = { key: null, meter: null, cl: {}, ott: {} };
++      o.push(`<part id="P${p + 1}">`); const part = seq[p], two = new Set(part.flatMap(mp => Object.keys(mp))).size > 1, prev = { key: null, meter: null, cl: {}, ott: {} }, vo = voltas(part);
+       part.forEach((mp, mi) => {
+-        const ks = Object.keys(mp).sort(), m0 = ks.length ? mp[ks[0]] : null; o.push(`<measure number="${mi + 1}">`); if (!m0) { o.push('</measure>'); return; }
++        const ks = Object.keys(mp).sort(), m0 = ks.length ? mp[ks[0]] : null; o.push(`<measure number="${mi + 1}"${mi === 0 && pick ? ' implicit="yes"' : ''}>`); if (!m0) { o.push('</measure>'); return; }
+         let at = mi === 0 ? `<divisions>${DIV}</divisions>` : '';
+         if (m0.keyN !== prev.key) { at += `<key><fifths>${m0.keyN}</fifths></key>`; prev.key = m0.keyN; }
+@@ -7563,12 +7885,13 @@
+         for (const sn of ks) { const c = mp[sn].startclef; if (prev.cl[sn] !== c) { at += clefXml(c, two ? sn : null); prev.cl[sn] = c; } }
+         if (at) o.push(`<attributes>${at}</attributes>`);
+-        const vl = ks.flatMap(k => mp[k].volta), fw = ks.some(k => mp[k].fwd);
+-        if (fw || vl.length) o.push(`<barline location="left">${vl.length ? `<ending number="${vl[0].n}" type="start"/>` : ''}${fw ? '<repeat direction="forward"/>' : ''}</barline>`);
++        const v1 = vo.beg[mi], v2 = vo.end[mi], fw = ks.some(k => mp[k].fwd), bk = ks.some(k => mp[k].bak);
++        if (fw || v1) o.push(`<barline location="left">${v1 ? `<ending number="${v1}" type="start"/>` : ''}${fw ? '<repeat direction="forward"/>' : ''}</barline>`);
+         for (const sn of ks) {
+           const m = mp[sn], base = (sn - 1) * 4, stx = two ? `<staff>${sn}</staff>` : '';
+           if (m.ott && !prev.ott[sn]) { o.push(`<direction placement="below"><direction-type><octave-shift type="up" size="8"/></direction-type>${stx}</direction>`); prev.ott[sn] = 1; }
+           else if (!m.ott && prev.ott[sn]) { o.push(`<direction><direction-type><octave-shift type="stop" size="8"/></direction-type>${stx}</direction>`); prev.ott[sn] = 0; }
+-          for (const v of Object.keys(m.vs).sort()) {
++          let far = 0, any = 0; for (const v of Object.keys(m.vs).sort()) {
+             let pos = 0; const evs = m.vs[v];
++            evs.forEach((e, i) => { const g = e.tq, n = g && g.length; if (n > 1 && (!i || evs[i - 1].tq !== g) && evs.slice(i, i + n).filter(q => q.tq === g).length === n) { e.tp = ['start']; evs[i + n - 1].tp = ['stop']; } });
+             for (const e of evs) {
+               const st = tick(e.on || 0); if (st > pos) { o.push(`<forward><duration>${st - pos}</duration></forward>`); pos = st; }
+@@ -7578,8 +7901,9 @@
+             }
+             if (pos) o.push(`<backup><duration>${pos}</duration></backup>`);
+-            if (m.mt && evs.length) { const got = pos / DIV; if (got > m.mt + .01 || (+v === 1 && got < m.mt - .01)) bad.push([p + 1, mi + 1, +sn, +v, got, m.mt]); }
++            if (evs.length) { any = 1; far = Math.max(far, pos / DIV); }
+           }
++          if (m.mt && any && Math.abs(far - m.mt) > .01 && !(mi === 0 && pick)) bad.push([p + 1, mi + 1, +sn, 1, far, m.mt]);
+         }
+-        if (ks.some(k => mp[k].bak)) o.push('<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>');
++        if (bk || v2) o.push(`<barline location="right">${bk ? '<bar-style>light-heavy</bar-style>' : ''}${v2 ? `<ending number="${v2}" type="${bk ? 'stop' : 'discontinue'}"/>` : ''}${bk ? '<repeat direction="backward"/>' : ''}</barline>`);
+         o.push('</measure>');
+       });
+@@ -7604,5 +7928,4 @@
+   window.EZVEC = { read };
+ })();
+-
+ </script>
+ <script id="ezClaudeAdapter">
+@@ -11519,5 +11842,5 @@
+       try {
+         say('악보 글자 정보 확인 중…');
+-        const lib = loadPdfjs(), pdf0 = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
++        const lib = loadPdfjs(), pdf0 = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), disableFontFace: true, isOffscreenCanvasSupported: false }).promise;   // 글꼴 윤곽·그림 조각을 원본 그대로 받기 위한 설정
+         try {
+           const v = await EZVEC.read(lib, pdf0, file.name.replace(/\.[^.]+$/, ''));

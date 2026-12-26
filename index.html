@@ -8918,7 +8918,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     for (let y = yl - 2; y <= yl + 2; y++) {
       if (y < 0 || y >= H) continue;
       let x = cx, f = -1; for (let d = 0; d <= Math.round(0.7 * S); d++) { if (bw[y * W + cx - d]) { f = cx - d; break; } if (bw[y * W + cx + d]) { f = cx + d; break; } }
-      if (f < 0) continue; let a = f, b = f; while (a > 0 && bw[y * W + a - 1]) a--; while (b < W - 1 && bw[y * W + b + 1]) b++;
+      if (f < 0) continue; let a = f, b = f; while (a > 1 && (bw[y * W + a - 1] || bw[y * W + a - 2])) a--; while (b < W - 2 && (bw[y * W + b + 1] || bw[y * W + b + 2])) b++;   /* [사진 L] 1픽셀 틈 허용 */
       if (b - a + 1 >= 1.4 * S && a <= cx - 0.45 * S && b >= cx + 0.45 * S) return false;
     }
     if (root.EZ_DBGL) console.log('noLedger', Math.round(h.cx), Math.round(h.cy), (dist / S).toFixed(1));
@@ -10063,7 +10063,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     const out = [];
     for (let i = 1; i < n; i++) {
       const { w, h, a } = stats[i];
-      if (!(2 <= w && w <= 1.15 * S && 2 <= h && h <= 0.95 * S && 8 <= a && a <= 0.8 * S * 0.7 * S)) continue;
+      if (!(2 <= w && w <= 1.15 * S && 2 <= h && h <= 0.95 * S && 8 <= a && a <= 0.64 * S * S)) continue;   /* [사진 L] 0.56→0.64: 오선에 닿은 온음표 속이 조금 더 넓게 나온다 */
       if (w > 2.3 * h && w > 0.8 * S) continue;   // 이음줄·붙임줄 호와 오선 사이의 납작한 렌즈 모양 틈은 2분음표 속이 아니다 (진짜 속은 가로:세로 ≈ 1.5:1)
       const [cx, cy] = cent[i];
       const rx = 0.62 * S, ry = 0.46 * S;
@@ -10086,7 +10086,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       if (A.w < 0.4 * S || B.w < 0.4 * S || A.h < 1 || B.h < 1) continue;
       const w = Math.max(A.x + A.w, B.x + B.w) - Math.min(A.x, B.x), h = B.y + B.h - A.y;
       if (w > 1.15 * S || h > 1.0 * S || h < 0.3 * S || w < 0.45 * S) continue;
-      if (Math.abs((A.x + A.w / 2) - (B.x + B.w / 2)) > 0.25 * S) continue;
+      const off2 = Math.abs((A.x + A.w / 2) - (B.x + B.w / 2)); if (off2 > 0.48 * S) continue;   /* [사진 L] 기울어진 2분음표 고리는 위아래 조각이 어긋난다 */
       const cx = (cent[i][0] * A.a + cent[j][0] * B.a) / (A.a + B.a), cy = A.y + h / 2;
       if (out.some(o => Math.abs(o.cx - (cx + x0)) < 0.5 * S && Math.abs(o.cy - (cy + y0)) < 0.5 * S)) continue;
       const rx = 0.62 * S, ry = 0.46 * S;
@@ -10096,7 +10096,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
           if (((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0) { tot++; const l = lab[yy * sw + xx]; if (sub[yy * sw + xx] || l === i || l === j) cov++; }
         }
       const dens = tot ? cov / tot : 0;
-      if (dens < 0.85) continue;
+      if (dens < (off2 > 0.25 * S ? 0.9 : 0.85)) continue;
       out.push({ cx: cx + x0, cy: cy + y0, w: Math.trunc(1.25 * S), h: Math.trunc(0.95 * S), area: A.a + B.a, solid: dens, kind: 'hollow', splitLine: true });
     }
     return out;
@@ -10370,7 +10370,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
         out[y * Wt + i] = a2 * (1 - fy) + bb * fy + 0.5;
       }
     }
-    return { out, W: Wt, H: Ht, nStaves: ps.length };
+    return { out, W: Wt, H: Ht, nStaves: ps.length, lineYs: tgt };
   }
 
   // 가우시안 적응형 문턱값 (블록 25, C=12): 주변 평균보다 C 넘게 어두우면 잉크
@@ -10411,6 +10411,37 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     return { g: out, w: W2, h: H2 };
   }
 
+  /* [사진 L] 흑백으로 자르지 않고 종이 밝기로 나눠 고른 회색 그림을 만든다: 깨끗한 악보 그림과 같은 모양이라 얇은 기둥·오선이 살아남는다.
+     종이 밝기 = 주변(±14픽셀)에서 가장 밝은 값을 부드럽게 한 것 */
+  function normalizeGray(src, w, h, hi, lo) {
+    const r = 14, pass = (a, n, step, cnt, stride) => { const o = new Uint8Array(a.length), q = new Int32Array(n); for (let c = 0; c < cnt; c++) { const b = c * stride; let hd = 0, tl = 0; for (let i = 0; i < n + r; i++) { if (i < n) { const v = a[b + i * step]; while (tl > hd && a[b + q[tl - 1] * step] <= v) tl--; q[tl++] = i; } const k = i - r; if (k >= 0) { while (q[hd] < k - r) hd++; o[b + k * step] = a[b + q[hd] * step]; } } } return o; };
+    const sm = gaussianBlur(src, w, h, 1.5), bg = gaussianBlur(pass(pass(sm, w, 1, h, w), h, w, w, 1), w, h, 8), out = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) { const v = (src[i] / Math.max(20, bg[i]) - lo) / (hi - lo); out[i] = v <= 0 ? 0 : v >= 1 ? 255 : Math.round(255 * v); }
+    return out;
+  }
+  /* [사진 L] 흑백화에서 끊긴 세로줄(기둥·마디선) 잇기: 같은 열(±1) 위아래에 4픽셀 이상 잉크가 있고 틈이 6픽셀 이하이며,
+     틈의 회색 값이 좌우(±3~4픽셀)보다 어두우면(흐린 줄이 실제로 있으면) 채운다. 틈이 1픽셀이면 그대로 채운다. */
+  function bridgeStems(page, gray, w, h) {
+    const src = Uint8Array.from(page), G = 6, DK = globalThis.EZ_BDK === undefined ? 5 : globalThis.EZ_BDK; const out = new Uint8Array(w * h);
+    const ink = (x, y) => src[y * w + x] < 128;
+    for (let x = 5; x < w - 5; x++) {
+      let y = 1;
+      while (y < h - 1) {
+        if (!ink(x, y) || ink(x, y + 1)) { y++; continue; }
+        let e = y + 1; while (e < h && !ink(x, e) && e - y <= G + 1) e++;
+        const gap = e - y - 1; if (e >= h || gap > G) { y = e; continue; }
+        let up = 0; while (up < 4 && y - up > 0 && (ink(x, y - up) || ink(x - 1, y - up) || ink(x + 1, y - up))) up++;
+        let dn = 0; while (dn < 4 && e + dn < h && (ink(x, e + dn) || ink(x - 1, e + dn) || ink(x + 1, e + dn))) dn++;
+        if (up >= 4 && dn >= 4) {
+          let ok = gap === 1; if (!ok) { ok = true; for (let q = y + 1; q < e && ok; q++) { const r = q * w, side = (gray[r + x - 4] + gray[r + x - 3] + gray[r + x + 3] + gray[r + x + 4]) / 4; if (Math.min(gray[r + x - 1], gray[r + x], gray[r + x + 1]) > side - DK || gray[r + x] > side - DK * 0.6) ok = false; } }
+          if (ok) for (let q = y + 1; q < e; q++) out[q * w + x] = 1;
+        }
+        y = e;
+      }
+    }
+    return out;
+  }
+
   // 사진 한 장(gray, w, h) → 흑백 페이지. 실패하면 null.
   function photoToPage(gray, w, h, hi) {
     const t0 = performance.now(), T = {};
@@ -10431,10 +10462,19 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     const tl = ps.map(st => Math.atan((st[2][1] - st[2][0]) / (XR - XL)) * 180 / Math.PI);
     T.spread = Math.max(...Sm) / Math.min(...Sm); T.tiltRange = Math.max(...tl) - Math.min(...tl); T.tiltMax = Math.max(...tl.map(Math.abs));
     const page = adaptiveThreshold(r.out, r.W, r.H, +(globalThis.EZ_ATC || 12)); T.thr = performance.now() - t0;
-    return { page, W: r.W, H: r.H, staves: ps.length, lines: lines.length, T, allLines: lines, ps };
+    globalThis.EZ_BRIDGE = globalThis.EZ_NOBRIDGE ? null : { w: r.W, h: r.H, px: bridgeStems(page, r.out, r.W, r.H) };
+    return { page, gray: r.out, lineYs: r.lineYs, W: r.W, H: r.H, staves: ps.length, lines: lines.length, T, allLines: lines, ps };
   }
 
-  const api = { photoToPage, gaussianBlur, PHOTO_W, group5 };
+  /* [사진 L] 그 사진의 오선이 종이보다 얼마나 어두운지 재서(오선 자리 값의 중앙값) 잉크 경계를 오선과 종이 사이에 둔다 */
+  function pickLevel(pr) {
+    const { gray, W: w, H: h, lineYs } = pr, n = normalizeGray(gray, w, h, 1, 0), v = [];
+    for (const y of lineYs) { const r = Math.round(y); if (r < 2 || r > h - 3) continue; for (let x = Math.round(w * 0.22); x < w * 0.85; x += 3) { let m = 255; for (let k = -1; k <= 1; k++) m = Math.min(m, n[(r + k) * w + x]); v.push(m); } }
+    v.sort((a, b) => a - b); const L = v.length ? v[Math.floor(v.length * 0.5)] / 255 : 0.6; pr.lineRatio = L;
+    const T = L + (globalThis.EZ_LF === undefined ? 0.35 : globalThis.EZ_LF) * (1 - L);
+    return Math.max(0.8, Math.min(1.05, 0.2 + (T - 0.2) / 0.784));
+  }
+  const api = { photoToPage, gaussianBlur, PHOTO_W, group5, normalizeGray, pickLevel };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.OMRPHOTO = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
@@ -10609,6 +10649,14 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     // 왼쪽 악기 이름(Woman·Man 같은 글자)이 오선과 붙어 한 덩어리로 잡히면 시작점을 진짜 오선이 시작하는 곳으로 당긴다:
     // 다섯 줄이 모두 이어진 최초의 위치(10픽셀 연속)를 찾는다.
     const has = (x) => s.filter(yy => { const y = pyRound(yy); for (let k = -WD; k <= WD; k++) if (bw[(y + k) * W + x]) return true; return false; }).length >= (root.EZ_SE5 ? 5 : 4);   // [사진] 사진에서는 선 하나가 끊겨 있어도 오선 시작으로 인정 (5줄 중 4줄)
+    if (root.EZ_PHOTO) {   /* [사진 L] 사진은 음자리표 곁의 오선이 군데군데 끊긴다: 5픽셀 옆까지 보아 4줄 이상이면 오선으로 본다(안 그러면 음자리표 뒤에서 시작한 것으로 잡혀 종류를 틀린다) */
+      /* 줄 자리에는 잉크가 있고 줄 사이 칸은 비어 있어야 보표다(종이 가장자리 그림자는 칸까지 어둡다) */
+      const okC = (x, D) => { let c = 0, wh = 0; for (const yy of s) { const y = pyRound(yy); let hit = false; for (let d = -D; d <= D && !hit; d++) for (let k = -WD; k <= WD; k++) if (pix(bw, x + d, y + k)) { hit = true; break; } if (hit) c++; }
+        for (let k = 0; k < 4; k++) { const ym = pyRound((s[k] + s[k + 1]) / 2); if (!pix(bw, x, ym) && !pix(bw, x, ym - 1)) wh++; } return c >= 4 && wh >= 3; };
+      const find = D => { let r2 = 0; for (let x = Math.max(6, best[0]); x <= Math.min(best[1], best[0] + 400); x++) { if (okC(x, D)) { if (++r2 >= 6) return x - 5 + (D > 2 ? D - 2 : 2); } else r2 = 0; } return -1; };
+      let f0 = find(2); const f5 = find(6); if (f5 >= 0 && (f0 < 0 || f0 - f5 > 14)) f0 = f5;   // 오선이 흐려 군데군데 끊긴 사진은 옆 6픽셀까지 본다
+      if (f0 >= 0) return f0 > best[0] + 3 ? [f0, best[1]] : best;
+    }
     let run = 0, first = -1;
     for (let x = best[0]; x <= Math.min(best[1], best[0] + 400); x++) { if (has(x)) { if (++run >= 10) { first = x - 9; break; } } else run = 0; }
     if (first > best[0] + 3) best = [first, best[1]];
@@ -10968,6 +11016,9 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     let [xl, xr] = staffExtent(bw0, s);
     const bw = Uint8Array.from(bw0);
     for (const [a, b] of tsb) fillRect(bw, a - 2, b + 3, itrunc(s[0] - 4 * S), itrunc(s[4] + 4 * S), 0);
+    const ezBr = root.EZ_PHOTO && root.EZ_BRIDGE && root.EZ_BRIDGE.w === W && root.EZ_BRIDGE.h === H ? root.EZ_BRIDGE.px : null;   /* [사진 L] 끊긴 세로줄을 이은 점들 */
+    const ezJoin = (a, xa, xb) => { for (let y = Math.max(0, itrunc(s[0] - 7 * S)); y < Math.min(H, itrunc(s[4] + 7 * S)); y++) for (let x = Math.max(0, itrunc(xa)); x < Math.min(W, xb); x++) if (ezBr[y * W + x]) a[y * W + x] = 1; };
+    if (ezBr) ezJoin(bw, xr - 4 * S, xr + 4);
     let finalBar = null;
     const ya = pyRound(s[0]), yb = pyRound(s[4]) + 1;
     const fcols = [];
@@ -10975,10 +11026,12 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       let sm = 0; for (let y = ya; y < yb; y++) sm += bw[y * W + x];
       if (sm / (yb - ya) >= 0.97) fcols.push(x);
     }
+    /* [사진 L] 끝세로줄 바로 앞 음표의 기둥(맨 윗줄~맨 아랫줄을 꽉 채움)까지 지우지 않도록, 오른쪽 끝부터 1.1S 안으로 이어진 줄만 끝세로줄로 본다 */
+    for (let i = fcols.length - 1; i > 0; i--) if (fcols[i] - fcols[i - 1] > 1.1 * S) { fcols.splice(0, i); break; }
     if (fcols.length) { finalBar = xr; fillRect(bw, Math.min(...fcols) - 1, itrunc(xr) + 3, itrunc(s[0] - 4 * S), itrunc(s[4] + 4 * S), 0); }
     let links = [];
     if (nb) links = nb[0] > s[4] ? [[pyRound(Math.min(s[4], nb[4])), pyRound(Math.max(s[0], nb[0]))]] : [[pyRound(nb[4]), pyRound(s[0])]];
-    const ledgers = [1, 2, 3].map(k => s[0] - k * sp).concat([1, 2, 3].map(k => s[4] + k * sp));   // [이식 L1] 덧줄 5개까지 (파이썬 보정: 4째 덧줄 위 음표)
+    const ledgers = [1, 2, 3, 4].map(k => s[0] - k * sp).concat([1, 2, 3, 4].map(k => s[4] + k * sp));   // [이식 L1] 덧줄 5개까지 (파이썬 보정: 4째 덧줄 위 음표)
     const nol = removeStaffLines(bw, W, H, s.concat(ledgers));
     try { if (!root.EZ_NOARC) eraseArcs(nol, bw, s.concat(ledgers), S, xl, xr); } catch (e) { console.error('eraseArcs', e); }
     const cs0 = clefAndStart(nol, s, S, xl);
@@ -10991,6 +11044,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     if (keyN && !hasTs) x0 = Math.max(x0, itrunc(keyRight + 0.4 * S));
     // [이식 K1] 조표를 못 읽은 보표(0)에 다른 보표에서 확인된 단일 조표를 이어 적용 (아래 recognizePage에서 keyOv 로 재실행)
     const keyMap = (keyOv && keyOv[1] && keyN < keyOv[1]) ? keyAlters(keyOv[0], keyOv[1]) : keyAlters(keyKind, keyN);
+    if (ezBr) { ezJoin(bw, x0, xr + 4); ezJoin(nol, x0, finalBar === null ? xr + 4 : Math.min(...fcols) - 1); }
     const lim = 4.6 * S;   // [이식 L1]
     const reg = [x0, xr, itrunc(s[0] - lim), itrunc(s[4] + lim)];
     try { const EZn = root.EZPLUS; if (EZn && EZn.enabled && EZn.enabled('ezse_nbr') && EZn.page && EZn.page.st) for (const o of EZn.page.st) {   /* [EZPLUS] */
@@ -11024,6 +11078,11 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       h.step = pyRound(stp); h.frac = Math.abs(stp - pyRound(stp));
       if (h.split && h.frac <= 0.5) h.frac = 0.0;
       h.stem = findStem(nol, h, S);
+      if (h.stem === null && h.kind === 'filled' && (h.cy > s[4] + 1.5 * S || h.cy < s[0] - 1.5 * S)) {   /* [사진 L] 보표에서 먼 채운 머리: 기둥이 1픽셀씩 끊겨도 보표 쪽으로 2.3S 이상 이어지면 기둥 */
+        const d = h.cy > s[4] ? -1 : 1, cy = pyRound(h.cy); let bL = 0, bx = 0;
+        for (let q = Math.floor(0.3 * h.w); q <= Math.floor(h.w / 2) + 2; q++) { const x = pyRound(h.cx) - d * q; let y = cy, gap = 0, last = cy; while (y > 0 && y < H - 1) { if (pix(nol, x, y)) { gap = 0; last = y; } else if (++gap > 1) break; y += d; } if (Math.abs(last - cy) > bL) { bL = Math.abs(last - cy); bx = x; } }
+        if (bL >= 2.3 * S) h.stem = { dir: d < 0 ? 'up' : 'down', x: bx, tip: cy + d * bL };
+      }
       return h;
     };
     const ledgerFix = h => {
@@ -11082,11 +11141,30 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
         }
         if (f < 0) continue;
         let a = f, b = f;
-        while (a > 0 && bw[y * W + a - 1]) a--;
-        while (b < W - 1 && bw[y * W + b + 1]) b++;
+        while (a > 1 && (bw[y * W + a - 1] || bw[y * W + a - 2])) a--;
+        while (b < W - 2 && (bw[y * W + b + 1] || bw[y * W + b + 2])) b++;
         if (b - a + 1 >= 1.22 * S && a <= rx - 0.30 * S && b >= rx + 0.30 * S) return true;
       }
       return false;
+    };
+    /* [사진 L] 보표 밖 음의 덧줄을 실제 그림에서 센다: 보표 끝에서 머리까지 차례로 있는 덧줄들의 y. 중간에 하나라도 없으면 null */
+    const ledgerRows = (cx, cy) => {
+      const below = cy > s[4], sg = below ? 1 : -1, e = below ? s[4] : s[0], n = Math.floor(Math.abs(cy - e) / sp + 0.3), out = [], rx = Math.round(cx);
+      let prev = e;
+      for (let k = 1; k <= n; k++) {
+        const ye = prev + sg * sp; let best = null;
+        for (let y = Math.round(ye - 0.32 * sp); y <= Math.round(ye + 0.32 * sp); y++) {
+          if (y < 0 || y >= H) continue;
+          let a = -1; for (let d = 0; d <= 0.5 * S; d++) { if (bw[y * W + rx - d]) { a = rx - d; break; } if (bw[y * W + rx + d]) { a = rx + d; break; } }
+          if (a < 0) continue; let b = a; while (a > 0 && bw[y * W + a - 1]) a--; while (b < W - 1 && bw[y * W + b + 1]) b++;
+          if (b - a + 1 < 1.5 * S || b - a + 1 > 3.4 * S || a > rx - 0.5 * S || b < rx + 0.5 * S) continue;
+          if (!best) best = [y, y]; else if (y === best[1] + 1) best[1] = y;
+        }
+        if (k === n && Math.abs(ye - cy) < 0.4 * sp && !best) { out.push(cy); break; }   // 마지막 덧줄이 머리 한가운데를 지나면 고리에 가려 끊겨 보인다
+        if (!best || best[1] - best[0] > 0.45 * sp) return null;
+        prev = (best[0] + best[1]) / 2; out.push(prev);
+      }
+      return out;
     };
     const missingLedger = (cx, stp) =>
       (stp >= 11 && !hasLedgerAt(cx, 10)) ||
@@ -11291,10 +11369,19 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       const okSet = new Set(heads.filter(h => !far(h)));
       if (ezW) for (let it = 0; it < 3; it++) for (const h of heads) { if (okSet.has(h) || h.kind !== 'hollow' || h.src !== 'bw' || Math.abs(h.cy - (s[0] + s[4]) / 2) > 2 * S + 4.3 * S) continue;
         if ([...okSet].some(o => o.stem === null && o.kind === 'hollow' && Math.abs(o.cx - h.cx) < 0.7 * S && Math.abs(o.cy - h.cy) <= 2.2 * S && Math.abs(o.cy - h.cy) >= 0.4 * S)) okSet.add(h); }
+      for (const h of heads) if (!okSet.has(h) && h.kind === 'hollow' && Math.abs(h.cy - (s[0] + s[4]) / 2) <= 2 * S + 5 * S) { const r = ledgerRows(h.cx, h.cy); if (r && r.length >= 2) okSet.add(h); }   /* [사진 L] 덧줄이 빠짐없이 있으면 보표에서 멀어도 진짜 온음표 */
       heads = heads.filter(h => okSet.has(h)); }
     // 박자표 숫자(3/4 등) 안의 닫힌 모양(4 의 삼각형 등)을 머리로 잘못 읽는 것을 제거
     heads = heads.filter(h => !(tsb || []).some(b => b[0] - 0.3 * S <= h.cx && h.cx <= b[1] + 0.3 * S));
     if (root.EZPLUS && root.EZPLUS.noLedger) { try { heads = heads.filter(h => !root.EZPLUS.noLedger(h, bw, W, H, s, S)); } catch (e) { } }   /* [EZPLUS] */
+    {   /* [사진 L] 겹세로줄 두 줄 사이의 칸을 채운 머리 여러 개로 읽은 것을 뺀다: 좁은(1S 미만) 머리의 양옆에 보표를 꽉 채우고 위아래로 안 넘치는 세로줄이 하나씩 */
+      const yA = pyRound(s[0]), yB = pyRound(s[4]), full = x => x > 0 && x < W && allRange(bw, x, yA, yB) && runlen(bw, x, yA, -1) <= 2 && runlen(bw, x, yB, 1) <= 2;
+      heads = heads.filter(h => {
+        if (h.w >= 1.0 * S || h.cy < s[0] - 0.3 * S || h.cy > s[4] + 0.3 * S) return true;
+        let l = false, r = false; for (let d = 1; d <= 0.8 * S; d++) { if (full(Math.round(h.cx) - d)) l = true; if (full(Math.round(h.cx) + d)) r = true; }
+        return !(l && r);
+      });
+    }
     bars = findBarlines(bw, s, S, x0, xr + 3, heads, links);
     if (root.EZPLUS && root.EZPLUS.realBars) { try { bars = root.EZPLUS.realBars(bars, nol, W, H, s, S, bw, nb); } catch (e) { } }   /* [EZPLUS] */
     if (finalBar !== null && !bars.some(b => Math.abs(b - finalBar) < 2 * S)) bars = bars.concat([finalBar]);
@@ -11366,7 +11453,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     for (const rs of rests) {
       if (rs.shape === 'whole' || rs.rx2 === undefined) continue;
       for (const d of dots) {
-        if (d.used) continue;
+        if (d.used || s.some(y => Math.abs(d.cy - y) < 0.22 * S)) continue;   /* [사진 L] 쉼표의 점은 칸에 찍힌다: 오선 자리의 찌꺼기는 점이 아니다 */
         const gap = d.x - rs.rx2;
         if (gap >= -1 && gap <= 1.3 * S && d.cy >= rs.ry - 0.7 * S && d.cy <= rs.ry + rs.rhh + 0.2 * S) { rs.dur *= 1.5; rs.dot = true; d.used = true; break; }
       }
@@ -11474,6 +11561,51 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       }
       if (uniClones.length) heads.push(...uniClones);
     }
+    {   /* [사진 L] 사진에서 1~2픽셀 끊긴 기둥 잇기 */
+      const link = (x, ya, yb) => { let c = 0, n = 0, gap = 0; for (let y = Math.round(ya); y <= yb; y++) { n++; if (pix(bw, x, y) || pix(bw, x - 1, y) || pix(bw, x + 1, y)) { c++; gap = 0; } else if (++gap > 0.35 * S) return false; } return n > 0 && c / n >= 0.85; };
+      const tight = (x, y) => { let n = 0; for (let k = -Math.round(0.45 * S); k <= 0.45 * S; k++) if (pix(bw, x + k, y)) n++; return n <= 0.6 * S; };
+      // 기둥 없는 속 빈 머리(온음표로 읽힌 2분음표): 머리 오른쪽 위/왼쪽 아래로 2.3S 넘게 뻗는 가는 세로줄
+      for (const h of heads) {
+        if (h.stem || h.kind !== 'hollow' || bars.some(b => Math.abs(b - h.cx) < 1.2 * S)) continue;
+        if (nnStaff && nnStaff.some(p => p.c === 2 && p.p >= 0.5 && Math.abs(p.x - h.cx) < 0.7 * S && Math.abs(p.y - h.cy) < 0.6 * S)) continue;
+        for (const d of [-1, 1]) {
+          let bx = 0, bt = 0;
+          for (let x = Math.round(h.cx - d * 0.45 * S), q = 0; q <= 0.6 * S; q++, x -= d) {
+            let y = Math.round(h.cy), gap = 0, last = y; while (y > 0 && y < H - 1) { if (pix(bw, x, y)) { gap = 0; last = y; } else if (++gap > 2) break; y += d; }
+            if (Math.abs(last - h.cy) > Math.abs(bt - h.cy) || !bx) { bx = x; bt = last; }
+          }
+          const L = Math.abs(bt - h.cy); if (L < 2.3 * S || L > 5 * S) continue;
+          let th = 0, tn = 0; for (let y = Math.min(bt, h.cy + d * 0.8 * S); y <= Math.max(bt, h.cy + d * 0.8 * S); y++) { tn++; if (tight(bx, Math.round(y))) th++; }
+          if (th / tn < 0.55) continue;
+          h.stem = { dir: d < 0 ? 'up' : 'down', x: bx, tip: bt }; h.wholeNN = false; break;
+        }
+      }
+      // 기둥 끝이 끊겨 짧게 읽힌 것: 2픽셀 이내 틈을 건너 가는 세로줄이 0.4S 이상 더 이어지면 그 끝까지 늘린다
+      for (const h of heads) {
+        if (!h.stem) continue; const d = h.stem.dir === 'up' ? -1 : 1; let best = h.stem.tip, bx = h.stem.x;
+        for (const x of [h.stem.x, h.stem.x - 1, h.stem.x + 1]) { let y = h.stem.tip, gap = 0, last = y; while (y > 0 && y < H - 1 && Math.abs(y - h.cy) < 6 * S) { if (pix(bw, x, y)) { gap = 0; last = y; } else if (++gap > 2) break; y += d; } if ((last - best) * d > 0) { best = last; bx = x; } }
+        if (Math.abs(best - h.stem.tip) < 0.4 * S || heads.some(o => o !== h && Math.abs(o.cx - h.cx) < 1.1 * S && (o.cy - h.stem.tip) * d >= -0.5 * S && (best - o.cy) * d >= -0.5 * S)) continue;
+        h.stem = { dir: h.stem.dir, x: h.stem.x, tip: best };
+      }
+      // 같은 기둥에 달린 화음인데 기둥 끝을 다르게 읽은 머리: 두 머리 사이가 이어져 있으면 끝이 먼 쪽으로 맞춘다
+      for (let it = 0; it < 3; it++) for (const a of heads) for (const b of heads) {
+        if (a === b || !a.stem || !b.stem || a.stem.dir !== b.stem.dir || Math.abs(a.stem.x - b.stem.x) > 3 || Math.abs(a.cx - b.cx) > 0.7 * S || a.step === b.step) continue;
+        const up = a.stem.dir === 'up'; if (up ? !(a.cy < b.cy) : !(a.cy > b.cy)) continue;   // a = 기둥 끝에 가까운 머리
+        if (Math.abs(a.stem.tip - b.stem.tip) <= 1 || Math.abs(a.cy - b.cy) > 6.5 * S) continue;
+        const x = Math.round((a.stem.x + b.stem.x) / 2); if (!link(x, Math.min(a.cy, b.cy), Math.max(a.cy, b.cy))) continue;
+        const tip = up ? Math.min(a.stem.tip, b.stem.tip) : Math.max(a.stem.tip, b.stem.tip);
+        if (Math.abs(tip - a.cy) < 1.5 * S) continue;
+        a.stem = { dir: a.stem.dir, x: a.stem.x, tip }; b.stem = { dir: a.stem.dir, x: a.stem.x, tip };
+      }
+      // 보표 밖 음높이: 실제 덧줄 간격으로 다시 잰다(보표 밖은 휨이 덜 펴져 반 칸쯤 어긋난다)
+      for (const h of heads) {
+        if (h.cy <= s[4] + 1.6 * sp && h.cy >= s[0] - 1.6 * sp) continue;
+        const r = ledgerRows(h.cx, h.cy); if (!r || r.length < 2) continue;
+        const e = h.cy > s[4] ? s[4] : s[0], ls = Math.abs(r[r.length - 1] - e) / r.length; if (Math.abs(ls / sp - 1) > 0.22) continue;
+        const k = 2 * r.length + Math.abs(h.cy - e) / (ls / 2) - 2 * r.length, kk = pyRound(k); if (Math.abs(k - kk) > 0.35) continue;
+        const ns = h.cy > s[4] ? -kk : 8 + kk; if (Math.abs(ns - h.step) === 1) h.step = ns;
+      }
+    }
     heads.sort((p, q) => p.cx - q.cx || p.cy - q.cy);
     const groups = [];
     for (const h of heads) {
@@ -11532,6 +11664,10 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
             const yA = Math.min(itrunc(yl), itrunc(yl + d * 0.55 * S)) - 1, yB = Math.max(itrunc(yl), itrunc(yl + d * 0.55 * S)) + 1;
             let ink = false; for (let y = Math.max(0, yA); y <= Math.min(H - 1, yB) && !ink; y++) if (nol[y * W + x]) ink = true;
             if (ink) hit++;
+          }
+          {   /* [사진 L] 이어진 잉크가 가는 오선 찌꺼기면 빔이 아니다: 가운데 구간의 세로 두께가 0.3S 이상이어야 한다 */
+            const ths = []; for (let x = itrunc(a.stx) + 4; x <= itrunc(b.stx) - 4; x++) { const t = (x - a.stx) / (b.stx - a.stx), yl = a.tip + t * (b.tip - a.tip); let mx = 0, run = 0; for (let y = Math.round(yl - 0.6 * S); y <= yl + 0.9 * S; y++) { if (pix(nol, x, y)) { run++; if (run > mx) mx = run; } else run = 0; } ths.push(mx); }
+            if (ths.length && median(ths) < 0.3 * S) continue;
           }
           // 기울어진 빔이 오선 한 줄을 가로지르는 곳(오선 지우기로 2~3px 끊김)도 감안해 0.75 이상 이어지면 빔으로 인정
           if (tot > 0 && hit / tot >= 0.75) lk[i] = true;
@@ -11797,6 +11933,13 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
     return cnt >= 2;
   }
 
+  /* [사진 L] 사진에서는 단 왼쪽 연결선이 비스듬하다: 위에서 아래로 한 줄씩 좌우 1픽셀까지 옮겨 가며 따라가 90% 이상 이어지는가 */
+  function slantLink(bw, x0, ya, yb) {
+    const at = (x, y) => x > 0 && x < W && bw[y * W + x] === 1, lim = 3 + 0.12 * (yb - ya); let x = x0, hit = 0, n = 0, gap = 0;
+    if (!at(x, ya) && !at(x, ya + 1)) return false;
+    for (let y = ya; y < yb; y++) { n++; if (at(x, y)) { hit++; gap = 0; } else if (at(x + 1, y)) { x++; hit++; gap = 0; } else if (at(x - 1, y)) { x--; hit++; gap = 0; } else if (++gap > 5) return false; if (Math.abs(x - x0) > lim) return false; }
+    return n > 0 && hit / n >= 0.9;
+  }
   function groupSystems(st, bw) {
     const ext = st.map(s => staffExtent(bw, s)), sy = []; let cur = [0];
     for (let i = 1; i < st.length; i++) {
@@ -11808,6 +11951,7 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
         let sm = 0, c = 0;
         for (let y = ya; y < yb; y++) { c++; if (bw[y * W + x - 1] || bw[y * W + x] || bw[y * W + x + 1]) sm++; }
         if (c && sm / c >= 0.90) linked = true;
+        if (!linked && root.EZ_PHOTO && slantLink(bw, x, ya, yb)) linked = true;
       }
       if (!linked && yb - ya < 9.5 * sp && pairLinked(bw, st[i - 1], st[i])) linked = true;
       if (linked) cur.push(i); else { sy.push(cur); cur = [i]; }
@@ -13767,7 +13911,9 @@ body.dkL #dock{width:min(768px,calc(100% - 32px))}
       if (pr.T && pr.T.spread > 1.25) throw new Error('사진이 너무 비스듬하게 찍혀서 정확히 읽기 어렵습니다. 악보 정면에서, 종이 위·아래가 같은 크기로 보이게(위에서 내려다보듯) 악보가 화면 가득 반듯하게 보이도록 다시 찍어 주세요. 폰의 문서 스캔 기능을 쓰면 더 잘 읽혀요.');
       if (pr.T && (pr.T.spread > 1.12 || pr.T.tiltMax > 5)) rep.warn.push('사진이 다소 비스듬하거나 기울어 있어 결과가 부정확할 수 있어요. 악보가 화면 가득 반듯하게 보이게 다시 찍으면 더 잘 읽힙니다.');
       say('음표·마디 읽는 중…'); await tick();
-      all = recog(pr.page, pr.W, pr.H, 1, 3, rep); kind = 'photo'; try { imgs = { 1: grayToPng(pr.page, pr.W, pr.H) }; } catch (_) { }
+      const inkHi = OMRPHOTO.pickLevel(pr), pgIn = OMRPHOTO.normalizeGray(pr.gray, pr.W, pr.H, inkHi, 0.2); if (globalThis.EZ_DBGPH) console.log('PH', pr.lineRatio.toFixed(3), inkHi.toFixed(3));
+      globalThis.EZ_BRIDGE = null;
+      globalThis.EZ_PHOTO = true; try { all = recog(pgIn, pr.W, pr.H, 1, 2, rep); } finally { globalThis.EZ_PHOTO = false; globalThis.EZ_BRIDGE = null; } kind = 'photo'; try { imgs = { 1: grayToPng(pgIn, pr.W, pr.H) }; } catch (_) { }
     }
     try { img.close && img.close(); } catch (_) { }
     return { all, pages: 1, kind, warn: rep.warn, imgs };
